@@ -47,3 +47,6 @@ Thumbs.db
 # Replit
 .cache/
 .local/
+
+# FaceFusion prebuilt arm64 native libraries (fetched during CI)
+artifacts/tamil-ai-chat/plugins/facefusion-native/jniLibs/

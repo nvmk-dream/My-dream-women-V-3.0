@@ -110,6 +110,16 @@ jobs:
           SHA=$(sha256sum "$ICON" | awk '{print $1}')
           echo "icon.png: $SIZE bytes | sha256=$SHA"
 
+      - name: Extract FaceFusion prebuilt native libraries
+        run: |
+          DEST="artifacts/tamil-ai-chat/plugins/facefusion-native/jniLibs/arm64-v8a"
+          mkdir -p "$DEST" /tmp/ff_apk_extract
+          curl -fSL -o /tmp/ff_upstream.apk "https://github.com/AbrahamPaulJ/facefusion-mobile/releases/download/v0.9.41/facefusion-mobile-0.9.41-release.apk"
+          unzip -q /tmp/ff_upstream.apk "lib/arm64-v8a/*.so" -d /tmp/ff_apk_extract
+          mv /tmp/ff_apk_extract/lib/arm64-v8a/*.so "$DEST/"
+          rm -rf /tmp/ff_upstream.apk /tmp/ff_apk_extract
+          ls -lh "$DEST/"
+
       - name: Expo Prebuild
         working-directory: artifacts/tamil-ai-chat
         env:
@@ -152,6 +162,17 @@ jobs:
 
           echo "Final generated media permission entries:"
           grep -E "READ_MEDIA_(IMAGES|VIDEO|VISUAL_USER_SELECTED)" "$MANIFEST"
+
+      - name: Verify FaceFusion native integration
+        run: |
+          MAIN_DIR="artifacts/tamil-ai-chat/android/app/src/main"
+          MANIFEST="$MAIN_DIR/AndroidManifest.xml"
+          test -f "$MAIN_DIR/jniLibs/arm64-v8a/libffnative.so"
+          test -f "$MAIN_DIR/assets/webui.html"
+          grep -q "com.facefusion.mobile.MainActivity" "$MANIFEST"
+          grep -q "com.facefusion.mobile.FaceFusionFileProvider" "$MANIFEST"
+          grep -q "libcdsprpc.so" "$MANIFEST"
+          echo "FaceFusion native libs, assets, provider, and activity verified!"
 
       - name: Inject custom icons via ImageMagick
         run: |

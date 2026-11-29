@@ -93,7 +93,7 @@
       "./plugins/withSafDocumentDelete",
       "./plugins/withOperaIntent",
       "./plugins/withInstalledApk",
-      "./plugins/withFaceSwapNative"
+      "./plugins/withFaceFusionNative"
     ],
     "experiments": {
       "typedRoutes": true

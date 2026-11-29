@@ -5,6 +5,7 @@ import {
   Image,
   ImageBackground,
   Pressable,
+  NativeModules,
   Platform,
   StatusBar,
   StyleSheet,
@@ -393,6 +394,15 @@ export default function LaunchHomeScreen() {
               disabled={!feature.route}
               style={[styles.featureCard, { width: tileWidth, height: cardHeight }]}
               onPress={feature.route ? () => {
+                if (feature.route === '/face-swap' && Platform.OS === 'android') {
+                  const studio = (NativeModules as { FaceFusionStudio?: { openFaceFusion?: () => Promise<boolean> } }).FaceFusionStudio;
+                  if (studio?.openFaceFusion) {
+                    studio.openFaceFusion().catch(() => {
+                      router.push(feature.route as any);
+                    });
+                    return;
+                  }
+                }
                 if (feature.launchIntent) {
                   router.push({ pathname: '/ai-girls', params: { launch: feature.launchIntent } });
                   return;
