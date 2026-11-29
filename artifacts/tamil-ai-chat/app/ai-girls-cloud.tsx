@@ -346,6 +346,9 @@ export default function AIGirlsCloudScreen() {
   // Photo multi-select
   const [photoSelMode, setPhotoSelMode] = useState(false);
   const [photoSelIds, setPhotoSelIds] = useState<Set<string>>(new Set());
+  const [savingBatch, setSavingBatch] = useState(false);
+  const [batchSaveProgress, setBatchSaveProgress] = useState({ done: 0, total: 0 });
+  const [batchDeleteConfirm, setBatchDeleteConfirm] = useState(false);
 
   // Custom delete confirm (Alert.alert blocked on Chrome web)
   const [deleteTarget, setDeleteTarget] = useState<CloudPhoto | null>(null);
@@ -780,8 +783,64 @@ export default function AIGirlsCloudScreen() {
 
   const exitPhotoSel = () => { setPhotoSelMode(false); setPhotoSelIds(new Set()); };
 
+  const toggleSelectAllPhotos = () => {
+    if (photos.length === 0) return;
+    if (photoSelIds.size >= photos.length) {
+      setPhotoSelIds(new Set());
+    } else {
+      setPhotoSelIds(new Set(photos.map(p => p.public_id)));
+    }
+  };
+
+  const saveSelectedPhotos = async () => {
+    if (savingBatch || photoSelIds.size === 0) return;
+    const targets = photos.filter(p => photoSelIds.has(p.public_id));
+    if (targets.length === 0) return;
+
+    const permission = await requestPhotoVideoPermissionsAsync();
+    if (!permission.granted) {
+      Alert.alert('Permission இல்லை', 'Settings → My Girls → Permissions → Files & Media → Allow all');
+      return;
+    }
+
+    setSavingBatch(true);
+    setBatchSaveProgress({ done: 0, total: targets.length });
+    let saved = 0;
+    let failed = 0;
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const photo = targets[i];
+        try {
+          const originalUrl = photo.originalUrl || photo.url;
+          const urlClean = originalUrl.split('?')[0];
+          const ext = urlClean.match(/\.(webp|png|jpg|jpeg|gif)$/i)?.[1] ?? 'jpg';
+          const fileUri = FileSystem.cacheDirectory + `save_${Date.now()}_${i}.${ext}`;
+          const { uri } = await FileSystem.downloadAsync(originalUrl, fileUri);
+          await MediaLibrary.saveToLibraryAsync(uri);
+          FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+          saved++;
+        } catch {
+          failed++;
+        }
+        setBatchSaveProgress({ done: i + 1, total: targets.length });
+      }
+      exitPhotoSel();
+      if (saved > 0 && failed === 0) {
+        Alert.alert('Saved!', `${saved} photos Gallery-ல் save ஆச்சு!`);
+      } else if (saved > 0) {
+        Alert.alert('Partial Save', `${saved}/${targets.length} photos Gallery-ல் save ஆச்சு. ${failed} fail ஆச்சு.`);
+      } else {
+        Alert.alert('Error', 'Selected photos save பண்ண முடியல.');
+      }
+    } finally {
+      setSavingBatch(false);
+      setBatchSaveProgress({ done: 0, total: 0 });
+    }
+  };
+
   const deleteSelectedPhotos = async () => {
     const ids = [...photoSelIds];
+    setBatchDeleteConfirm(false);
     exitPhotoSel();
     for (const id of ids) { try { await deleteFromCloudinary(id); } catch {} }
     setPhotos(prev => {
@@ -856,7 +915,7 @@ export default function AIGirlsCloudScreen() {
   useEffect(() => { depthRef.current = depth; }, [depth]);
 
   const goBack = useCallback(() => {
-    if (depthRef.current === 2) { setDepth(1); setSelectedStyle(null); setPhotos([]); return true; }
+    if (depthRef.current === 2) { exitPhotoSel(); setDepth(1); setSelectedStyle(null); setPhotos([]); return true; }
     if (depthRef.current === 1) {
       setDepth(0);
       setSelectedChar(null);
@@ -1073,6 +1132,17 @@ export default function AIGirlsCloudScreen() {
         <TouchableOpacity style={s.newFolderBtn} onPress={handleNewFolder}>
           <View style={s.buttonContent}><Ionicons name="folder-open-outline" size={18} color="#6D28D9" /><Text style={s.newFolderTxt}>New Folder</Text></View>
         </TouchableOpacity>
+      ) : photos.length > 0 ? (
+        <TouchableOpacity
+          style={s.newFolderBtn}
+          onPress={() => photoSelMode ? exitPhotoSel() : setPhotoSelMode(true)}
+          disabled={uploading || savingBatch}
+        >
+          <View style={s.buttonContent}>
+            <Ionicons name={photoSelMode ? "close-circle-outline" : "checkmark-done-outline"} size={18} color="#6D28D9" />
+            <Text style={s.newFolderTxt}>{photoSelMode ? 'Cancel Select' : 'Select'}</Text>
+          </View>
+        </TouchableOpacity>
       ) : (
         <View style={[s.newFolderBtn, s.disabledButton]}>
           <View style={s.buttonContent}><Ionicons name="folder-open-outline" size={18} color="#64748B" /><Text style={[s.newFolderTxt, { color: "#64748B" }]}>New Folder</Text></View>
@@ -1181,13 +1251,27 @@ export default function AIGirlsCloudScreen() {
                     <Text style={s.dateHeaderTxt}>{dateStr}</Text>
                     <Text style={s.dateHeaderSub}>{timeStr} · {photos.length} photos</Text>
                   </View>
-                  {photoSelMode && photoSelIds.size > 0 && (
+                  {photoSelMode && (
                     <View style={s.photoSelBar}>
                       <TouchableOpacity onPress={exitPhotoSel}>
                         <Ionicons name="close" size={20} color={ct.muted} />
                       </TouchableOpacity>
-                      <Text style={s.photoSelCount}>{photoSelIds.size} selected</Text>
-                      <TouchableOpacity style={s.photoSelDeleteBtn} onPress={deleteSelectedPhotos}>
+                      <Text style={s.photoSelCount}>{photoSelIds.size}/{photos.length}</Text>
+                      <TouchableOpacity style={s.photoSelAllBtn} onPress={toggleSelectAllPhotos} disabled={savingBatch}>
+                        <Text style={s.photoSelAllTxt}>{photoSelIds.size >= photos.length ? 'Clear' : 'All'}</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[s.photoSelSaveBtn, (photoSelIds.size === 0 || savingBatch) && { opacity: 0.45 }]}
+                        onPress={saveSelectedPhotos}
+                        disabled={photoSelIds.size === 0 || savingBatch}
+                      >
+                        <Text style={s.photoSelSaveTxt}>{savingBatch ? 'Saving...' : 'Save'}</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[s.photoSelDeleteBtn, (photoSelIds.size === 0 || savingBatch) && { opacity: 0.45 }]}
+                        onPress={() => setBatchDeleteConfirm(true)}
+                        disabled={photoSelIds.size === 0 || savingBatch}
+                      >
                         <Text style={s.photoSelDeleteTxt}>Delete</Text>
                       </TouchableOpacity>
                     </View>
@@ -1318,6 +1402,39 @@ export default function AIGirlsCloudScreen() {
         </View>
       )}
 
+
+      {/* Batch delete confirm */}
+      {batchDeleteConfirm && (
+        <View style={s.confirmOverlay}>
+          <View style={s.confirmBox}>
+            <Ionicons name="trash-outline" size={30} color={ct.gold} />
+            <Text style={s.confirmTitle}>{photoSelIds.size} Photos Delete பண்ணட்டுமா?</Text>
+            <Text style={s.confirmSub}>தேர்ந்தெடுத்த {photoSelIds.size} photos Cloud-ல் இருந்து நிரந்தரமா delete ஆகும்.</Text>
+            <View style={s.confirmBtns}>
+              <TouchableOpacity style={s.confirmCancel} onPress={() => setBatchDeleteConfirm(false)}>
+                <Text style={s.confirmCancelTxt}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={s.confirmDelete} onPress={deleteSelectedPhotos}>
+                <Text style={s.confirmDeleteTxt}>Delete</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {/* Batch Gallery Save progress overlay */}
+      {savingBatch && batchSaveProgress.total > 0 && (
+        <View style={s.confirmOverlay}>
+          <View style={s.progressBox}>
+            <ActivityIndicator size="large" color={ct.cyan} />
+            <Text style={s.progressTitle}>Gallery-ல் Save ஆகுது...</Text>
+            <Text style={s.progressCount}>{batchSaveProgress.done} / {batchSaveProgress.total} photos</Text>
+            <View style={s.progressBarBg}>
+              <View style={[s.progressBarFill, { width: `${(batchSaveProgress.done / batchSaveProgress.total) * 100}%` as any }]} />
+            </View>
+          </View>
+        </View>
+      )}
 
       {/* Upload progress overlay */}
       {uploading && uploadTotal > 0 && (
@@ -1498,8 +1615,12 @@ const s = StyleSheet.create({
     paddingHorizontal: 14, paddingVertical: 10, gap: 10,
   },
   photoSelCancel: { color: ct.muted, fontSize: 18, fontWeight: 'bold' },
-  photoSelCount: { flex: 1, color: ct.text, fontWeight: '700', fontSize: 14 },
-  photoSelDeleteBtn: { backgroundColor: ct.danger, borderRadius: 8, paddingHorizontal: 14, paddingVertical: 7 },
+  photoSelCount: { flex: 1, color: ct.text, fontWeight: '700', fontSize: 13 },
+  photoSelAllBtn: { backgroundColor: ct.surfaceSoft, borderWidth: 1, borderColor: ct.line, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7 },
+  photoSelAllTxt: { color: ct.cyan, fontWeight: '700', fontSize: 12 },
+  photoSelSaveBtn: { backgroundColor: ct.success, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7 },
+  photoSelSaveTxt: { color: ct.background, fontWeight: 'bold', fontSize: 13 },
+  photoSelDeleteBtn: { backgroundColor: ct.danger, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7 },
   photoSelDeleteTxt: { color: ct.background, fontWeight: 'bold', fontSize: 13 },
   photoWrap: { position: 'relative', width: PHOTO_SIZE },
   photoThumb: { width: PHOTO_SIZE, height: PHOTO_SIZE, borderRadius: 4 },

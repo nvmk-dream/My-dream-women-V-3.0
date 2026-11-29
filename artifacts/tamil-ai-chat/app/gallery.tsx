@@ -73,6 +73,8 @@ export default function GalleryScreen() {
   const [fullView, setFullView]         = useState<CloudFile | null>(null);
   const [cloudSelIds, setCloudSelIds]   = useState<Set<string>>(new Set());
   const [cloudSelMode, setCloudSelMode] = useState(false);
+  const [savingCloud, setSavingCloud]   = useState(false);
+  const [cloudSaveProgress, setCloudSaveProgress] = useState({ done: 0, total: 0 });
   const [folderDialog, setFolderDialog] = useState(false);
   const [folderName, setFolderName]     = useState('');
 
@@ -227,6 +229,7 @@ export default function GalleryScreen() {
   }, [albumKey]);
 
   const goIntoFolder = (folder: SubFolder) => {
+    exitCloudSel();
     setCurrentFolder(folder);
     setDepth(1);
     setFiles([]);
@@ -234,6 +237,7 @@ export default function GalleryScreen() {
   };
 
   const goUp = () => {
+    exitCloudSel();
     setDepth(0);
     setCurrentFolder(null);
     loadCloudFiles(undefined);
@@ -1087,11 +1091,155 @@ export default function GalleryScreen() {
     );
   };
 
-  // ── Delete selected cloud files ──────────────────────────────────
-  const deleteCloudSelected = async () => {
-    const ids = [...cloudSelIds];
+  // ── Save & Delete cloud files (single + multi-select) ────────────
+  const exitCloudSel = () => {
     setCloudSelMode(false);
     setCloudSelIds(new Set());
+  };
+
+  const toggleCloudSelectAll = () => {
+    if (files.length === 0) return;
+    if (cloudSelIds.size >= files.length) {
+      setCloudSelIds(new Set());
+    } else {
+      setCloudSelIds(new Set(files.map(f => f.public_id)));
+    }
+  };
+
+  const inferMimeType = (ext: string) => {
+    switch (ext.toLowerCase()) {
+      case 'pdf': return 'application/pdf';
+      case 'zip': return 'application/zip';
+      case 'txt': return 'text/plain';
+      case 'json': return 'application/json';
+      case 'mp3': return 'audio/mpeg';
+      case 'm4a': return 'audio/mp4';
+      case 'wav': return 'audio/wav';
+      case 'mp4': return 'video/mp4';
+      case 'png': return 'image/png';
+      case 'webp': return 'image/webp';
+      default: return 'application/octet-stream';
+    }
+  };
+
+  const saveOneCloudFile = async (
+    file: CloudFile,
+    index: number,
+    safDirRef: { uri: string | null },
+  ): Promise<'gallery' | 'folder' | 'web'> => {
+    const urlClean = file.url.split('?')[0];
+    const defaultExt = file.isVideo ? 'mp4' : file.isRaw ? 'bin' : 'jpg';
+    const rawExt = file.format || urlClean.match(/\.([a-z0-9]{2,6})$/i)?.[1] || defaultExt;
+    const ext = rawExt.toLowerCase().replace(/[^a-z0-9]/g, '') || defaultExt;
+
+    if (Platform.OS === 'web') {
+      await Linking.openURL(file.url);
+      return 'web';
+    }
+
+    const Legacy = await import('expo-file-system/legacy');
+    const tmpUri = `${Legacy.cacheDirectory}cloud_save_${Date.now()}_${index}.${ext}`;
+    const { uri } = await Legacy.downloadAsync(file.url, tmpUri);
+    try {
+      if (!file.isRaw) {
+        await MediaLibrary.saveToLibraryAsync(uri);
+        return 'gallery';
+      }
+      if (!safDirRef.uri) {
+        const perm = await Legacy.StorageAccessFramework.requestDirectoryPermissionsAsync();
+        if (!perm.granted || !perm.directoryUri) {
+          throw new Error('Folder permission cancelled');
+        }
+        safDirRef.uri = perm.directoryUri;
+      }
+      const rawName = (file.fileName || file.public_id.split('/').pop() || `file_${Date.now()}`).replace(/[/\\]/g, '_');
+      const finalName = rawName.includes('.') ? rawName : `${rawName}.${ext}`;
+      const base64 = await Legacy.readAsStringAsync(uri, { encoding: Legacy.EncodingType.Base64 });
+      const destUri = await Legacy.StorageAccessFramework.createFileAsync(
+        safDirRef.uri,
+        finalName,
+        inferMimeType(ext),
+      );
+      await Legacy.writeAsStringAsync(destUri, base64, { encoding: Legacy.EncodingType.Base64 });
+      return 'folder';
+    } finally {
+      Legacy.deleteAsync(uri, { idempotent: true }).catch(() => {});
+    }
+  };
+
+  const handleSaveSingleCloudFile = async (file: CloudFile) => {
+    if (savingCloud) return;
+    if (!file.isRaw) {
+      const perm = await requestPhotoVideoPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Permission இல்லை', 'Settings → Apps → My Girls → Permissions → Files & Media → Allow all');
+        return;
+      }
+    }
+    setSavingCloud(true);
+    try {
+      const target = await saveOneCloudFile(file, 0, { uri: null });
+      if (target === 'gallery') {
+        Alert.alert('Saved!', file.isVideo ? 'Video Gallery-ல் save ஆச்சு!' : 'Photo Gallery-ல் save ஆச்சு!');
+      } else if (target === 'folder') {
+        Alert.alert('Saved!', 'File உங்கள் phone folder-ல் save ஆச்சு!');
+      }
+    } catch (e: any) {
+      if (e?.message !== 'Folder permission cancelled') {
+        Alert.alert('Error', 'Save பண்ண முடியல: ' + (e?.message || 'Unknown error'));
+      }
+    } finally {
+      setSavingCloud(false);
+    }
+  };
+
+  const saveCloudSelected = async () => {
+    if (savingCloud || cloudSelIds.size === 0) return;
+    const targets = files.filter(f => cloudSelIds.has(f.public_id));
+    if (targets.length === 0) return;
+
+    const needsMediaPerm = targets.some(f => !f.isRaw);
+    if (needsMediaPerm) {
+      const perm = await requestPhotoVideoPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Permission இல்லை', 'Settings → Apps → My Girls → Permissions → Files & Media → Allow all');
+        return;
+      }
+    }
+
+    setSavingCloud(true);
+    setCloudSaveProgress({ done: 0, total: targets.length });
+    const safDirRef: { uri: string | null } = { uri: null };
+    let saved = 0;
+    let failed = 0;
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        try {
+          await saveOneCloudFile(targets[i], i, safDirRef);
+          saved++;
+        } catch (e: any) {
+          if (e?.message === 'Folder permission cancelled') {
+            break;
+          }
+          failed++;
+        }
+        setCloudSaveProgress({ done: i + 1, total: targets.length });
+      }
+      exitCloudSel();
+      if (saved > 0 && failed === 0) {
+        Alert.alert('Saved!', `${saved} files phone-ல் save ஆச்சு!`);
+      } else if (saved > 0) {
+        Alert.alert('Partial Save', `${saved}/${targets.length} files save ஆச்சு. ${failed} fail ஆச்சு.`);
+      } else if (failed > 0) {
+        Alert.alert('Error', 'Selected files save பண்ண முடியல.');
+      }
+    } finally {
+      setSavingCloud(false);
+      setCloudSaveProgress({ done: 0, total: 0 });
+    }
+  };
+
+  const removeCloudIds = async (ids: string[]) => {
     for (const id of ids) { try { await deleteFromCloudinary(id); } catch {} }
     const key = filesKey(albumKey, currentFolder?.id);
     const idSet = new Set(ids);
@@ -1100,6 +1248,42 @@ export default function GalleryScreen() {
       AsyncStorage.setItem(key, JSON.stringify(updated)).catch(() => {});
       return updated;
     });
+  };
+
+  const deleteCloudSelected = async () => {
+    const ids = [...cloudSelIds];
+    exitCloudSel();
+    await removeCloudIds(ids);
+  };
+
+  const confirmDeleteCloudSelected = () => {
+    if (cloudSelIds.size === 0) return;
+    Alert.alert(
+      'Delete?',
+      `${cloudSelIds.size} files Cloud-ல் இருந்து நிரந்தரமாக delete ஆகும். தொடரவா?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete', style: 'destructive', onPress: () => { deleteCloudSelected(); } },
+      ],
+    );
+  };
+
+  const deleteSingleCloudFile = (file: CloudFile) => {
+    Alert.alert(
+      'Delete?',
+      'இந்த file Cloud-ல் இருந்து நிரந்தரமாக delete ஆகும்.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            setFullView(null);
+            await removeCloudIds([file.public_id]);
+          },
+        },
+      ],
+    );
   };
 
   // ─────────────────────────────────────────────────────────────────
@@ -1186,11 +1370,33 @@ export default function GalleryScreen() {
       )}
 
       {/* Cloud selection bar */}
-      {cloudSelMode && cloudSelIds.size > 0 && (
+      {cloudSelMode && (
         <View style={s.selBar}>
-          <Text style={s.selCount}>{cloudSelIds.size} selected</Text>
-          <TouchableOpacity style={s.selDelBtn} onPress={deleteCloudSelected}>
-            <MaterialCommunityIcons name="delete-outline" size={18} color={ct.text} />
+          <TouchableOpacity onPress={exitCloudSel}>
+            <MaterialCommunityIcons name="close" size={20} color={ct.muted} />
+          </TouchableOpacity>
+          <Text style={s.selCount}>
+            {savingCloud && cloudSaveProgress.total > 0
+              ? `Saving ${cloudSaveProgress.done}/${cloudSaveProgress.total}...`
+              : `${cloudSelIds.size}/${files.length} selected`}
+          </Text>
+          <TouchableOpacity style={s.selAllBtn} onPress={toggleCloudSelectAll} disabled={savingCloud}>
+            <Text style={s.selAllTxt}>{cloudSelIds.size >= files.length ? 'Clear' : 'All'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[s.selSaveBtn, (cloudSelIds.size === 0 || savingCloud) && { opacity: 0.45 }]}
+            onPress={saveCloudSelected}
+            disabled={cloudSelIds.size === 0 || savingCloud}
+          >
+            <MaterialCommunityIcons name="download-outline" size={17} color={ct.background} />
+            <Text style={s.selSaveTxt}>{savingCloud ? 'Saving...' : 'Save'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[s.selDelBtn, (cloudSelIds.size === 0 || savingCloud) && { opacity: 0.45 }]}
+            onPress={confirmDeleteCloudSelected}
+            disabled={cloudSelIds.size === 0 || savingCloud}
+          >
+            <MaterialCommunityIcons name="delete-outline" size={17} color={ct.text} />
             <Text style={s.selDelTxt}>Delete</Text>
           </TouchableOpacity>
         </View>
@@ -1221,6 +1427,18 @@ export default function GalleryScreen() {
                 <Text style={s.newFolderTxt}>New Folder</Text>
               </View>
             </TouchableOpacity>
+            {files.length > 0 && (
+              <TouchableOpacity
+                style={s.selectBtn}
+                disabled={uploading || backingUp || savingCloud}
+                onPress={() => cloudSelMode ? exitCloudSel() : setCloudSelMode(true)}
+              >
+                <View style={s.actionContent}>
+                  <MaterialCommunityIcons name={cloudSelMode ? 'close-circle-outline' : 'checkbox-multiple-marked-outline'} size={19} color={ct.cyan} />
+                  <Text style={s.selectBtnTxt}>{cloudSelMode ? 'Cancel' : 'Select'}</Text>
+                </View>
+              </TouchableOpacity>
+            )}
             {albumKey === 'projects' && depth === 0 && (
               <TouchableOpacity style={s.backupBtn} disabled={uploading || backingUp} onPress={confirmProjectBackup}>
                 <View style={s.actionContent}>
@@ -1549,10 +1767,43 @@ export default function GalleryScreen() {
               <MaterialCommunityIcons name="close-circle-outline" size={30} color={ct.gold} />
             </TouchableOpacity>
             {fullView.isRaw
-              ? <View style={{ alignItems: 'center', padding: 24 }}><MaterialCommunityIcons name="file-outline" size={56} color={ct.gold} /><Text style={s.previewFileName}>{fullView.fileName || fullView.public_id.split('/').pop()}</Text><TouchableOpacity style={s.previewAction} onPress={() => Linking.openURL(fullView.url).catch(() => Alert.alert('Download error', 'File open ஆகவில்லை'))}><MaterialCommunityIcons name="download-outline" size={18} color={ct.background} /><Text style={s.previewActionTxt}>Open / Download</Text></TouchableOpacity></View>
+              ? <View style={{ alignItems: 'center', padding: 24 }}>
+                  <MaterialCommunityIcons name="file-outline" size={56} color={ct.gold} />
+                  <Text style={s.previewFileName}>{fullView.fileName || fullView.public_id.split('/').pop()}</Text>
+                  <TouchableOpacity style={s.previewAction} onPress={() => Linking.openURL(fullView.url).catch(() => Alert.alert('Download error', 'File open ஆகவில்லை'))}>
+                    <MaterialCommunityIcons name="open-in-new" size={18} color={ct.background} />
+                    <Text style={s.previewActionTxt}>Open / Browser</Text>
+                  </TouchableOpacity>
+                </View>
               : fullView.isVideo
-              ? <View style={s.videoPreview}><MaterialCommunityIcons name="play-circle-outline" size={72} color={ct.cyan} /></View>
+              ? <View style={s.videoPreview}>
+                  <MaterialCommunityIcons name="play-circle-outline" size={72} color={ct.cyan} />
+                  <TouchableOpacity style={s.previewAction} onPress={() => Linking.openURL(fullView.url).catch(() => Alert.alert('Play error', 'Video open ஆகவில்லை'))}>
+                    <MaterialCommunityIcons name="play" size={18} color={ct.background} />
+                    <Text style={s.previewActionTxt}>Play Video</Text>
+                  </TouchableOpacity>
+                </View>
               : <Image source={{ uri: fullView.url }} style={s.previewImg} resizeMode="contain" />}
+            <View style={s.previewActionsBar}>
+              <TouchableOpacity
+                style={s.previewSaveBtn}
+                onPress={() => handleSaveSingleCloudFile(fullView)}
+                disabled={savingCloud}
+              >
+                <MaterialCommunityIcons name="download-outline" size={18} color={ct.background} />
+                <Text style={s.previewSaveTxt}>
+                  {savingCloud ? 'Saving...' : fullView.isRaw ? 'Save to Folder' : 'Gallery Save'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={s.previewDeleteBtn}
+                onPress={() => deleteSingleCloudFile(fullView)}
+                disabled={savingCloud}
+              >
+                <MaterialCommunityIcons name="delete-outline" size={18} color={ct.text} />
+                <Text style={s.previewDeleteTxt}>Delete</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         )}
       </Modal>
@@ -1622,9 +1873,13 @@ const s = StyleSheet.create({
   backupDownload: { color: ct.cyan, fontSize: 26, fontWeight: '700', paddingHorizontal: 6 },
   driveHint: { color: ct.muted, fontSize: 12, lineHeight: 18, marginTop: 4 },
   driveConnection: { color: ct.success, fontSize: 11, lineHeight: 16, marginBottom: 4 },
-  selBar:         { flexDirection: 'row', backgroundColor: ct.surface, padding: 10, alignItems: 'center', gap: 12 },
-  selCount:       { color: ct.text, fontSize: 14, flex: 1 },
-  selDelBtn:      { backgroundColor: ct.danger, paddingHorizontal: 14, paddingVertical: 7, borderRadius: 8, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  selBar:         { flexDirection: 'row', backgroundColor: ct.surface, paddingHorizontal: 12, paddingVertical: 10, alignItems: 'center', gap: 8 },
+  selCount:       { color: ct.text, fontSize: 13, fontWeight: '700', flex: 1 },
+  selAllBtn:      { backgroundColor: ct.surfaceRaised, borderWidth: 1, borderColor: ct.line, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8 },
+  selAllTxt:      { color: ct.cyan, fontSize: 12, fontWeight: '700' },
+  selSaveBtn:     { backgroundColor: ct.success, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  selSaveTxt:     { color: ct.background, fontSize: 13, fontWeight: '700' },
+  selDelBtn:      { backgroundColor: ct.danger, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8, flexDirection: 'row', alignItems: 'center', gap: 5 },
   selDelTxt:      { color: ct.text, fontSize: 13, fontWeight: '600' },
   pickerSelBar:   { flexDirection: 'row', backgroundColor: ct.surface, padding: 10, alignItems: 'center', gap: 12 },
   pickerSelTxt:   { color: ct.text, fontSize: 14, flex: 1 },
@@ -1632,6 +1887,8 @@ const s = StyleSheet.create({
   uploadBtn:      { flex: 1, backgroundColor: ct.cyan, borderRadius: 12, paddingVertical: 14, alignItems: 'center', borderWidth: 1, borderColor: ct.gold },
   uploadBtnTxt:   { color: ct.background, fontSize: 15, fontWeight: 'bold' },
   newFolderBtn:   { flex: 1, backgroundColor: '#0B2032', borderRadius: 12, paddingVertical: 14, alignItems: 'center', borderWidth: 1.5, borderColor: '#38BDF8' },
+  selectBtn:      { backgroundColor: ct.surfaceRaised, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 14, alignItems: 'center', borderWidth: 1, borderColor: ct.cyan },
+  selectBtnTxt:   { color: ct.cyan, fontSize: 14, fontWeight: '700' },
   backupBtn:      { width: '100%', backgroundColor: '#0284C7', borderRadius: 12, paddingVertical: 13, alignItems: 'center' },
   backupBtnTxt:   { color: '#FFFFFF', fontSize: 16, fontWeight: 'bold' },
   iconCropBtn:    { marginHorizontal: 14, marginBottom: 10, backgroundColor: ct.cyanDeep, borderRadius: 12, paddingVertical: 13, alignItems: 'center' },
@@ -1673,6 +1930,11 @@ const s = StyleSheet.create({
   previewFileName: { color: ct.text, fontSize: 18, fontWeight: '700', marginTop: 14, textAlign: 'center' },
   previewAction:  { backgroundColor: ct.cyan, borderRadius: 10, paddingHorizontal: 20, paddingVertical: 12, marginTop: 18, flexDirection: 'row', alignItems: 'center', gap: 8 },
   previewActionTxt: { color: ct.background, fontWeight: '700' },
+  previewActionsBar: { position: 'absolute', bottom: 40, left: 20, right: 20, flexDirection: 'row', gap: 12 },
+  previewSaveBtn: { flex: 1, backgroundColor: ct.success, borderRadius: 12, paddingVertical: 14, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8 },
+  previewSaveTxt: { color: ct.background, fontWeight: '700', fontSize: 15 },
+  previewDeleteBtn: { flex: 1, backgroundColor: ct.danger, borderRadius: 12, paddingVertical: 14, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8 },
+  previewDeleteTxt: { color: ct.text, fontWeight: '700', fontSize: 15 },
   dialogOverlay:  { flex: 1, backgroundColor: ct.deepScrim, justifyContent: 'center', alignItems: 'center', padding: 24 },
   dialog:         { backgroundColor: ct.surface, borderRadius: 16, padding: 24, width: '100%', maxWidth: 440, borderWidth: 1, borderColor: ct.goldLine },
   dialogTitle:    { color: ct.gold, fontSize: 18, fontWeight: 'bold', marginBottom: 16 },
