@@ -34,6 +34,11 @@ function withFaceFusionNative(config) {
   config = withGradleProperties(config, (config) => {
     setGradleProp(config.modResults, "reactNativeArchitectures", "arm64-v8a");
     setGradleProp(config.modResults, "expo.useLegacyPackaging", "true");
+    setGradleProp(
+      config.modResults,
+      "org.gradle.jvmargs",
+      "-Xmx4096m -XX:MaxMetaspaceSize=1024m",
+    );
     return config;
   });
 

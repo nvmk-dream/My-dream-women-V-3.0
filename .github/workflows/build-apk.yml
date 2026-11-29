@@ -237,7 +237,8 @@ jobs:
         run: |
           set -o pipefail
           chmod +x gradlew
-          ./gradlew assembleDebug -PbundleInDebug=true --no-daemon 2>&1 | tee /tmp/gradle.log
+          df -h
+          ./gradlew assembleDebug -PbundleInDebug=true --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log
           find . -name "*.apk" | grep -v node_modules | while read f; do
             echo "$(stat -c%s "$f") bytes — $f"
           done | sort -rn
