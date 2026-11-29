@@ -303,6 +303,13 @@ async function verifyMediaLibraryDeletion(assetId: string): Promise<DeletionVeri
 type Depth = 0 | 1 | 2;
 
 const FOLDER_COLORS = ['#E91E63','#9C27B0','#3F51B5','#2196F3','#009688','#FF5722','#795548','#607D8B'];
+const COMMON_CHAR_ID = 'common';
+const COMMON_STYLE_ID = 'common';
+const COMMON_FOLDER_ITEM = { id: COMMON_CHAR_ID, name: 'Common', color: '#7C3AED', letter: 'C' };
+const getCloudFolder = (charId: string, styleId: string) =>
+  charId === COMMON_CHAR_ID ? 'my-girls/common' : `my-girls/${charId}/${styleId}`;
+const getCloudCacheKey = (charId: string, styleId: string) =>
+  charId === COMMON_CHAR_ID ? 'cloud_photos_common' : `cloud_photos_${charId}_${styleId}`;
 
 export default function AIGirlsCloudScreen() {
   const router = useRouter();
@@ -501,7 +508,7 @@ export default function AIGirlsCloudScreen() {
       console.log(`[CUT] assetId: ${pickerMetadata.assetId ?? 'none'}`);
       console.log(`[CUT] provider: ${uriAudit.provider}`);
       try {
-        const folder = `my-girls/${charId}/${styleId}`;
+        const folder = getCloudFolder(charId, styleId);
         const mime = asset.mimeType || (asset.type === 'video' ? 'video/mp4' : 'image/jpeg');
         const uploaded = await uploadUriToCloudinary(asset.uri, mime, folder);
         const normalizedPhoto = normalizeCloudPhoto(uploaded);
@@ -530,7 +537,7 @@ export default function AIGirlsCloudScreen() {
 
     // Save to cache + update UI
     if (newPhotos.length) {
-      const key = `cloud_photos_${charId}_${styleId}`;
+      const key = getCloudCacheKey(charId, styleId);
       const cached = await AsyncStorage.getItem(key);
       const existing = normalizeCloudPhotos(cached ? JSON.parse(cached) : []);
       const merged = normalizeCloudPhotos([...newPhotos, ...existing]);
@@ -847,7 +854,7 @@ export default function AIGirlsCloudScreen() {
       const idSet = new Set(ids);
       const updated = prev.filter(p => !idSet.has(p.public_id));
       if (selectedChar && selectedStyle) {
-        const key = `cloud_photos_${selectedChar.id}_${selectedStyle.id}`;
+        const key = getCloudCacheKey(selectedChar.id, selectedStyle.id);
         AsyncStorage.setItem(key, JSON.stringify(updated)).catch(() => {});
       }
       return updated;
@@ -881,24 +888,19 @@ export default function AIGirlsCloudScreen() {
     setFailedPhotoIds(new Set());
     try {
       // 1. Load from AsyncStorage first (instant, works offline)
-      const key = `cloud_photos_${charId}_${styleId}`;
+      const key = getCloudCacheKey(charId, styleId);
       const cached = await AsyncStorage.getItem(key);
       const local = normalizeCloudPhotos(cached ? JSON.parse(cached) : []);
       if (local.length > 0) setPhotos(local);
       await AsyncStorage.setItem(key, JSON.stringify(local));
 
-      // 2. Try Cloudinary list in background and merge
+      // 2. Fetch live Cloudinary list and sync cache
       try {
-        const folder = `my-girls/${charId}/${styleId}`;
+        const folder = getCloudFolder(charId, styleId);
         const cloud = normalizeCloudPhotos(await listCloudinaryImages(folder));
         if (cloud.length > 0) {
-          // Merge: cloud list wins, add any local-only items
-          const cloudIds = new Set(cloud.map(p => p.public_id));
-          const localOnly = local.filter(p => !cloudIds.has(p.public_id));
-          const merged = [...cloud, ...localOnly];
-          setPhotos(merged);
-          // Update cache with merged result
-          await AsyncStorage.setItem(key, JSON.stringify(merged));
+          setPhotos(cloud);
+          await AsyncStorage.setItem(key, JSON.stringify(cloud));
         }
         // If cloud returns empty, keep showing local cache
       } catch {
@@ -913,9 +915,23 @@ export default function AIGirlsCloudScreen() {
 
   const depthRef = React.useRef(depth);
   useEffect(() => { depthRef.current = depth; }, [depth]);
+  const selectedCharRef = React.useRef(selectedChar);
+  useEffect(() => { selectedCharRef.current = selectedChar; }, [selectedChar]);
 
   const goBack = useCallback(() => {
-    if (depthRef.current === 2) { exitPhotoSel(); setDepth(1); setSelectedStyle(null); setPhotos([]); return true; }
+    if (depthRef.current === 2) {
+      exitPhotoSel();
+      setPhotos([]);
+      setSelectedStyle(null);
+      if (selectedCharRef.current?.id === COMMON_CHAR_ID) {
+        setDepth(0);
+        setSelectedChar(null);
+        setStylePreviewUris({});
+      } else {
+        setDepth(1);
+      }
+      return true;
+    }
     if (depthRef.current === 1) {
       setDepth(0);
       setSelectedChar(null);
@@ -957,6 +973,14 @@ export default function AIGirlsCloudScreen() {
   }, []); // run once on mount
 
   const selectChar = (char: typeof personas[0]) => {
+    if (char.id === COMMON_CHAR_ID) {
+      setSelectedChar(char);
+      setSelectedStyle({ id: COMMON_STYLE_ID, label: 'Common' });
+      setStylePreviewUris({});
+      setDepth(2);
+      loadPhotos(COMMON_CHAR_ID, COMMON_STYLE_ID);
+      return;
+    }
     setSelectedChar(char);
     setSelectedStyle(null);
     setStylePreviewUris({});
@@ -980,7 +1004,7 @@ export default function AIGirlsCloudScreen() {
     setPhotos(prev => {
       const updated = prev.filter(p => p.public_id !== photo.public_id);
       if (selectedChar && selectedStyle) {
-        const key = `cloud_photos_${selectedChar.id}_${selectedStyle.id}`;
+        const key = getCloudCacheKey(selectedChar.id, selectedStyle.id);
         AsyncStorage.setItem(key, JSON.stringify(updated)).catch(() => {});
       }
       return updated;
@@ -1090,20 +1114,20 @@ export default function AIGirlsCloudScreen() {
           <>
             <Text style={s.breadcrumbSep}> › </Text>
             <TouchableOpacity
-              accessibilityRole={depth === 2 ? 'link' : undefined}
+              accessibilityRole={depth === 2 && selectedChar.id !== COMMON_CHAR_ID ? 'link' : undefined}
               accessibilityLabel={selectedChar.name}
-              disabled={depth !== 2}
+              disabled={depth !== 2 || selectedChar.id === COMMON_CHAR_ID}
               onPress={() => {
                 setDepth(1);
                 setSelectedStyle(null);
                 setPhotos([]);
               }}
             >
-              <Text style={[s.breadcrumbCur, depth === 2 && s.breadcrumbLink]}>{selectedChar.name}</Text>
+              <Text style={[s.breadcrumbCur, depth === 2 && selectedChar.id !== COMMON_CHAR_ID && s.breadcrumbLink]}>{selectedChar.name}</Text>
             </TouchableOpacity>
           </>
         )}
-        {selectedStyle && (
+        {selectedStyle && selectedChar?.id !== COMMON_CHAR_ID && (
           <>
             <Text style={s.breadcrumbSep}> › </Text>
             <Text style={s.breadcrumbCur}>{selectedStyle.label}</Text>
@@ -1158,20 +1182,24 @@ export default function AIGirlsCloudScreen() {
       {renderActionBar()}
       <Text style={s.sectionLabel}>FOLDERS</Text>
       <FlatList
-        data={personas}
+        data={[COMMON_FOLDER_ITEM, ...personas]}
         keyExtractor={p => p.id}
         renderItem={({ item }) => (
           <TouchableOpacity style={s.row} onPress={() => selectChar(item)} activeOpacity={0.7}>
             <View style={s.rowIcon}>
-              {profilePhotoUris[item.id]
-                ? <Image source={{ uri: profilePhotoUris[item.id] }} style={s.profilePhoto} resizeMode="cover" />
-                : <Text style={s.rowIconTxt}>{item.letter}</Text>}
+              {item.id === COMMON_CHAR_ID
+                ? <Ionicons name="images-outline" size={21} color="#6B46C1" />
+                : profilePhotoUris[item.id]
+                  ? <Image source={{ uri: profilePhotoUris[item.id] }} style={s.profilePhoto} resizeMode="cover" />
+                  : <Text style={s.rowIconTxt}>{item.letter}</Text>}
             </View>
             <Text style={s.rowName}>{item.name}</Text>
             <Ionicons name="chevron-forward" size={20} color={ct.gold} style={s.rowArrow} />
-            <TouchableOpacity style={s.trashBtn} onPress={() => handleDeleteFolder(item.id, item.name, 'char')}>
-              <Ionicons name="trash-outline" size={20} color={ct.cyan} />
-            </TouchableOpacity>
+            {item.id !== COMMON_CHAR_ID && (
+              <TouchableOpacity style={s.trashBtn} onPress={() => handleDeleteFolder(item.id, item.name, 'char')}>
+                <Ionicons name="trash-outline" size={20} color={ct.cyan} />
+              </TouchableOpacity>
+            )}
           </TouchableOpacity>
         )}
         ItemSeparatorComponent={() => <View style={s.sep} />}
@@ -1242,6 +1270,10 @@ export default function AIGirlsCloudScreen() {
               numColumns={PHOTO_COL}
               keyExtractor={photo => photo.public_id}
               extraData={{ photoSelIds, failedPhotoIds, photoSelMode }}
+              initialNumToRender={24}
+              maxToRenderPerBatch={24}
+              windowSize={7}
+              removeClippedSubviews={Platform.OS === 'android'}
               style={s.photoList}
               contentContainerStyle={s.photoListContent}
               columnWrapperStyle={s.photoRow}
@@ -1330,6 +1362,7 @@ export default function AIGirlsCloudScreen() {
   const headerTitle =
     depth === 0 ? 'My AI Girls' :
     depth === 1 ? selectedChar?.name ?? 'My AI Girls' :
+    selectedChar?.id === COMMON_CHAR_ID ? 'Common' :
     selectedStyle?.label ?? 'Photos';
 
   return (
