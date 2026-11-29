@@ -207,6 +207,7 @@ function withFaceFusionNative(config) {
         '    implementation("androidx.camera:camera-camera2:1.3.4")',
         '    implementation("androidx.camera:camera-lifecycle:1.3.4")',
         '    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")',
+        '    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")',
       ].join("\n");
       contents = contents.replace(dependencyBlock, (match) => `${match}\n${lines}`);
     }

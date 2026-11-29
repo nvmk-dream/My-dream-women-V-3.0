@@ -328,6 +328,8 @@ fun SwapScreen(
     /** Why the models are missing when it is not simply "never downloaded". */
     modelsMissingNote: String? = null,
     onDownload: () -> Unit,
+    onnxAvailable: Boolean = false,
+    onUploadOnnx: () -> Unit = {},
     onShareLog: () -> Unit,
     onSave: () -> Unit,
     onShare: () -> Unit,
@@ -1061,7 +1063,19 @@ fun SwapScreen(
                 // The download lives here rather than in a bar of its own: this is the pane
                 // that cannot draw anything without the models, so it is where their absence
                 // is already visible.
-                overlay = if (modelsMissing) { { DownloadOverlay(onDownload, modelsMissingNote) } } else null,
+                overlay = if (modelsMissing) {
+                    {
+                        DownloadOverlay(
+                            onDownload = onDownload,
+                            note = modelsMissingNote,
+                            isOnnxMode = opts.isOnnx,
+                            onUploadOnnx = onUploadOnnx,
+                            onUseAutoDownload = if (opts.isOnnx) {
+                                { onOptsChange(opts.copy(swapper = "hyperswap")) }
+                            } else null,
+                        )
+                    }
+                } else null,
                 zoom = zoom,
             ) {
                 // Spinner WHILE working, save button when there is something to save. Never
@@ -1748,7 +1762,8 @@ fun SwapScreen(
                             FaceSwapperCard(opts, onOptsChange, openCard == "swapper",
                                             { onToggleCard("swapper") },
                                             hyperswap1bAvailable = hasHyperswap1b,
-                                            hyperswap1cAvailable = hasHyperswap1c)
+                                            hyperswap1cAvailable = hasHyperswap1c,
+                                            onnxAvailable = onnxAvailable)
                             FaceMaskerCard(opts, onOptsChange, openCard == "masker",
                                            { onToggleCard("masker") })
                             FaceDetectorCard(opts, onOptsChange, openCard == "detector",
@@ -1780,7 +1795,13 @@ fun SwapScreen(
  * looks like for no reason beyond where the composable happened to live.
  */
 @Composable
-fun DownloadOverlay(onDownload: () -> Unit, note: String? = null) {
+fun DownloadOverlay(
+    onDownload: () -> Unit,
+    note: String? = null,
+    isOnnxMode: Boolean = false,
+    onUploadOnnx: (() -> Unit)? = null,
+    onUseAutoDownload: (() -> Unit)? = null,
+) {
     Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)) {
         Column(
             Modifier.fillMaxSize().padding(20.dp),
@@ -1809,8 +1830,11 @@ fun DownloadOverlay(onDownload: () -> Unit, note: String? = null) {
                     )
                 }
                 else -> {
-                    Text(stringResource(R.string.dl_models_required),
-                         style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        if (isOnnxMode) "Upload .onnx Models"
+                        else stringResource(R.string.dl_models_required),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
                     Spacer(Modifier.height(4.dp))
                     Text(
                         ModelDownload.error ?: note ?: stringResource(R.string.dl_not_on_device),
@@ -1821,9 +1845,27 @@ fun DownloadOverlay(onDownload: () -> Unit, note: String? = null) {
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(12.dp))
-                    Button(onDownload, shape = RoundedCornerShape(14.dp)) {
-                        Text(stringResource(if (ModelDownload.error != null) R.string.dl_retry
-                                            else R.string.dl_download))
+                    if (isOnnxMode && onUploadOnnx != null) {
+                        Button(onUploadOnnx, shape = RoundedCornerShape(14.dp)) {
+                            Text("Upload .onnx")
+                        }
+                        if (onUseAutoDownload != null) {
+                            Spacer(Modifier.height(6.dp))
+                            TextButton(onUseAutoDownload) {
+                                Text("Use Auto Download (NPU/GPU)")
+                            }
+                        }
+                    } else {
+                        Button(onDownload, shape = RoundedCornerShape(14.dp)) {
+                            Text(stringResource(if (ModelDownload.error != null) R.string.dl_retry
+                                                else R.string.dl_download))
+                        }
+                        if (onUploadOnnx != null) {
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedButton(onUploadOnnx, shape = RoundedCornerShape(14.dp)) {
+                                Text("Or Upload .onnx from Mobile")
+                            }
+                        }
                     }
                 }
             }

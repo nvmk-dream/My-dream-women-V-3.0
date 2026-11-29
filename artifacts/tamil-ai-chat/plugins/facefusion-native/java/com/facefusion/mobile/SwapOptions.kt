@@ -245,7 +245,10 @@ data class SwapOptions(
             .apply()
     }
 
+    val isOnnx: Boolean get() = swapper == SWAPPER_ONNX
+
     companion object {
+        const val SWAPPER_ONNX = "onnx"
         private const val FILE = "swap_options"
         private const val K_SWAPPER = "swapper"
         private const val K_WEIGHT = "weight"

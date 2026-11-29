@@ -21,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import com.facefusion.mobile.ui.*
+import com.facefusion.mobile.onnx.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -444,6 +445,9 @@ class MainActivity : ComponentActivity() {
     }
     private var advancedOpen by mutableStateOf(false)
     private var modelsVersion by mutableStateOf(0)
+    private var onnxImporting by mutableStateOf(false)
+    private var onnxStatusMessage by mutableStateOf<String?>(null)
+    private var pendingOnnxSlot by mutableStateOf<OnnxSlot?>(null)
     private var deviceUi by mutableStateOf(DeviceUi())
 
     /** "" | "qnn" | "ncnn" -- the runtime pinned in Settings, mirrored for composition. */
@@ -1090,6 +1094,60 @@ class MainActivity : ComponentActivity() {
         if (uri != null) setSourceFrom(uri)
     }
 
+    private val pickModelFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val slot = pendingOnnxSlot
+        pendingOnnxSlot = null
+        if (uri != null) importModelFile(uri, slot)
+    }
+
+    private val pickModelFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) importModelFolder(uri)
+    }
+
+    private fun importModelFile(uri: Uri, slot: OnnxSlot?) {
+        onnxImporting = true
+        onnxStatusMessage = "Importing model file..."
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                OnnxModelManager.importPickedFile(this@MainActivity, uri, slot)
+            }
+            onnxImporting = false
+            onnxStatusMessage = res.summaryText()
+            modelsVersion++
+            maybeAutoSelectOnnx(res)
+            refreshModelsMissing()
+            previewOptionsChanged(hard = true)
+            toast(res.summaryText())
+        }
+    }
+
+    private fun importModelFolder(treeUri: Uri) {
+        onnxImporting = true
+        onnxStatusMessage = "Scanning folder & importing models..."
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                OnnxModelManager.importFromFolderTree(this@MainActivity, treeUri)
+            }
+            onnxImporting = false
+            onnxStatusMessage = res.summaryText()
+            modelsVersion++
+            maybeAutoSelectOnnx(res)
+            refreshModelsMissing()
+            previewOptionsChanged(hard = true)
+            toast(res.summaryText())
+        }
+    }
+
+    private fun maybeAutoSelectOnnx(res: MobileImportResult) {
+        if (res.importedOnnx.isNotEmpty() &&
+            OnnxModelManager.hasSwapPipeline(this) &&
+            ModelPaths.missing(this, tier, "hyperswap").isNotEmpty() &&
+            !opts.isOnnx
+        ) {
+            applyOpts(opts.copy(swapper = SwapOptions.SWAPPER_ONNX))
+        }
+    }
+
     private val pickLiveSources = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) addLiveSource(uri)
     }
@@ -1521,7 +1579,8 @@ class MainActivity : ComponentActivity() {
      * would keep saying no for the life of the process.
      */
     private val hasEnhancer: Boolean
-        get() = ModelPaths.present(modelDir(), tier, "gpen")
+        get() = ModelPaths.present(modelDir(), tier, "gpen") ||
+                (opts.isOnnx && OnnxModelManager.fileFor(this, OnnxSlot.ENHANCER) != null)
 
     /**
      * Whether the lip syncer's binary is on the device.
@@ -2034,6 +2093,8 @@ class MainActivity : ComponentActivity() {
                                 modelsMissing = modelsMissing,
                                 modelsMissingNote = refusedTierNote(),
                                 onDownload = { onDownloadTapped() },
+                                onnxAvailable = modelsVersion >= 0 && OnnxModelManager.hasSwapPipeline(this@MainActivity),
+                                onUploadOnnx = { screen = Screen.Settings },
                                 onShareLog = { shareBugReport() },
                                 // A still saves the pane; a video saves its file.
                                 onSave = {
@@ -2140,6 +2201,30 @@ class MainActivity : ComponentActivity() {
                                     ModelDownload.setSource(this@MainActivity, v)
                                     downloadSource = v
                                     appendLog("models download from: $v")
+                                },
+                                onnxSlots = if (modelsVersion >= 0) OnnxModelManager.statuses(this@MainActivity) else emptyList(),
+                                onnxImporting = onnxImporting,
+                                onnxStatusMessage = onnxStatusMessage,
+                                onUploadModelFile = {
+                                    pendingOnnxSlot = null
+                                    pickModelFile.launch(arrayOf("*/*"))
+                                },
+                                onUploadModelFolder = {
+                                    pickModelFolder.launch(null)
+                                },
+                                onUploadOnnxSlot = { slot ->
+                                    pendingOnnxSlot = slot
+                                    pickModelFile.launch(arrayOf("*/*"))
+                                },
+                                onDeleteOnnxSlot = { slot ->
+                                    OnnxModelManager.deleteSlot(this@MainActivity, slot)
+                                    onnxStatusMessage = "Deleted ${slot.label}"
+                                    modelsVersion++
+                                    if (opts.isOnnx && !OnnxModelManager.hasSwapPipeline(this@MainActivity)) {
+                                        applyOpts(opts.copy(swapper = "hyperswap"))
+                                    }
+                                    refreshModelsMissing()
+                                    previewOptionsChanged(hard = true)
                                 },
                                 lowMemoryActive = ModelPaths.lowMemoryOn(this@MainActivity),
                                 onLowMemory =
@@ -2323,6 +2408,7 @@ class MainActivity : ComponentActivity() {
         // release, and stop() is what makes it let go.
         player.stop()
         previews.release()
+        OnnxModelManager.releaseAllSessions()
     }
 
     private fun fmt(ms: Float): String {
@@ -2537,6 +2623,10 @@ class MainActivity : ComponentActivity() {
      */
     /** Recompute from disk. Cheap: a handful of canRead() calls. */
     private fun refreshModelsMissing() {
+        if (opts.isOnnx) {
+            modelsMissing = OnnxModelManager.missingLabels(this).isNotEmpty()
+            return
+        }
         // ModelPaths, not a fourth copy of the same list, and NOT deviceUi.tier -- see the
         // warning on ModelPaths.tier.
         val absent = ModelPaths.missing(this, tier, opts.swapper)
@@ -2566,6 +2656,10 @@ class MainActivity : ComponentActivity() {
      */
     private fun refusedTierNote(): String? {
         val ignored = modelsVersion
+        if (opts.isOnnx) {
+            val missing = OnnxModelManager.missingLabels(this)
+            return if (missing.isEmpty()) null else "Missing ONNX: ${missing.joinToString(", ")}"
+        }
         val d = ModelPaths.dir(this)
         val refused = ModelPaths.rejectedTiers(this)
             .firstOrNull { it != tier && ModelPaths.present(d, it, "yoloface") } ?: return null
@@ -2610,6 +2704,7 @@ class MainActivity : ComponentActivity() {
         val reloads = fixed.swapper != opts.swapper
         opts = fixed
         fixed.save(this)
+        refreshModelsMissing()
         // init() consumed the old options; the warm pipeline is now showing something the
         // user did not ask for. This REDRAWS -- clearing the pane and leaving it cleared
         // is how "Preparing preview..." became permanent, since nothing was left to ask
@@ -2710,14 +2805,15 @@ class MainActivity : ComponentActivity() {
         // Which swapper is required depends on the one selected: missing() checks
         // opts.swapper, so no swapper is inherently required -- the SELECTED one is
         // required and the others are alternatives.
+        val nativeSwapper = if (opts.isOnnx) "hyperswap" else opts.swapper
         val allSwappers = listOf("hyperswap", "hyperswap_1b", "hyperswap_1c")
-        val alts = allSwappers.filter { it != opts.swapper }
+        val alts = allSwappers.filter { it != nativeSwapper }
         val required = listOf(
             "yoloface" to getString(R.string.model_detector),
             "fan2d" to getString(R.string.model_landmarker),
             "arcface" to getString(R.string.model_recogniser),
-            opts.swapper to (getString(R.string.model_swapper) +
-                    ": " + swapperDisplay(opts.swapper)),
+            nativeSwapper to (getString(R.string.model_swapper) +
+                    ": " + swapperDisplay(nativeSwapper)),
         )
         // The content gate is required -- missing() blocks a run without it and
         // ffpipe::init will not come up -- but it is satisfied by EITHER build, so neither
@@ -3005,6 +3101,43 @@ class MainActivity : ComponentActivity() {
                     originalFrame = it
                 } ?: run {
                     previewNote = getString(R.string.status_cannot_read_frame)
+                    return@launch
+                }
+
+                if (opts.isOnnx) {
+                    val srcBmps = withContext(Dispatchers.IO) {
+                        sources.mapNotNull { decodeOriented(it.uri)?.asArgb8888() }
+                    }
+                    if (srcBmps.isEmpty()) {
+                        previewNote = getString(R.string.status_cannot_read_source)
+                        return@launch
+                    }
+                    val softFrame = frame.asArgb8888() ?: frame
+                    val res = withContext(Dispatchers.Default) {
+                        OnnxSwapEngine.swapStill(
+                            ctx = this@MainActivity,
+                            sourceBitmaps = srcBmps,
+                            activeSourceIndex = swapSourceIndex,
+                            targetBitmap = softFrame,
+                            opts = opts,
+                        )
+                    }
+                    when {
+                        res.error != null -> {
+                            previewNote = res.error
+                            swappedFrame = null
+                        }
+                        res.faces == 0 || res.bitmap == null -> {
+                            previewNote = getString(R.string.status_no_face)
+                            swappedFrame = null
+                        }
+                        else -> {
+                            swappedFrame = res.bitmap
+                            previewNote = null
+                            if (targetImage != null) { savedUri = null; savedPathLabel = null }
+                            appendLog("ONNX swap (${res.modelLabel}): ${res.faces} face(s) in ${res.elapsedMs} ms")
+                        }
+                    }
                     return@launch
                 }
 
@@ -4431,6 +4564,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun runSwap() {
+        if (opts.isOnnx) {
+            status = "Uploaded .onnx models run on Photo Swap. Switch Swapper to 1a/1b/1c for Video Swap."
+            toast(status)
+            return
+        }
         if (opts.swapsFace && sourceUri == null) return
         val tgt = targetFile ?: return
         // Defence in depth: the Swap button in SwapScreen is already disabled without one

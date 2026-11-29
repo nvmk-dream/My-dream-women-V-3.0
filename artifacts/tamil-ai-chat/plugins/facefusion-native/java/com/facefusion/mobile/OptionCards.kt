@@ -116,6 +116,7 @@ fun swapperDisplay(name: String): String = when (name) {
     "hyperswap" -> "hyperswap 1a"
     "hyperswap_1b" -> "hyperswap 1b"
     "hyperswap_1c" -> "hyperswap 1c"
+    SwapOptions.SWAPPER_ONNX -> "ONNX (Uploaded)"
     else -> name
 }
 
@@ -130,6 +131,7 @@ fun swapperShort(name: String): String = when (name) {
     "hyperswap" -> "1a"
     "hyperswap_1b" -> "1b"
     "hyperswap_1c" -> "1c"
+    SwapOptions.SWAPPER_ONNX -> "ONNX"
     else -> name
 }
 
@@ -139,11 +141,13 @@ fun swapperShort(name: String): String = when (name) {
  * hyperswap_1b/1c share 1a's I/O (256 + 512-d source) with separate weights.
  */
 fun swapperOptions(hyperswap1bAvailable: Boolean,
-                   hyperswap1cAvailable: Boolean): List<Pair<String, String>> =
+                   hyperswap1cAvailable: Boolean,
+                   onnxAvailable: Boolean = false): List<Pair<String, String>> =
     buildList {
         add("hyperswap" to swapperShort("hyperswap"))
         if (hyperswap1bAvailable) add("hyperswap_1b" to swapperShort("hyperswap_1b"))
         if (hyperswap1cAvailable) add("hyperswap_1c" to swapperShort("hyperswap_1c"))
+        if (onnxAvailable) add(SwapOptions.SWAPPER_ONNX to swapperShort(SwapOptions.SWAPPER_ONNX))
     }
 
 /** The swapper picker shared by the Swap card and the Live screen. */
@@ -154,8 +158,9 @@ fun SwapperSegments(
     hyperswap1cAvailable: Boolean,
     onChange: (String) -> Unit,
     enabled: Boolean = true,
+    onnxAvailable: Boolean = false,
 ) {
-    val models = swapperOptions(hyperswap1bAvailable, hyperswap1cAvailable)
+    val models = swapperOptions(hyperswap1bAvailable, hyperswap1cAvailable, onnxAvailable)
     if (models.size > 1) {
         OptionSegments(
             stringResource(R.string.opt_swapper),
@@ -289,6 +294,7 @@ fun FaceSwapperCard(
     onToggle: () -> Unit,
     hyperswap1bAvailable: Boolean = false,
     hyperswap1cAvailable: Boolean = false,
+    onnxAvailable: Boolean = false,
 ) {
     // The value the user is actually here for goes in the summary.
     // The model name and the boost are identifiers; only the word "weight" is a word.
@@ -321,6 +327,7 @@ fun FaceSwapperCard(
         SwapperSegments(
             opts.swapper, hyperswap1bAvailable, hyperswap1cAvailable,
             { onChange(opts.copy(swapper = it)) },
+            onnxAvailable = onnxAvailable || opts.isOnnx,
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(

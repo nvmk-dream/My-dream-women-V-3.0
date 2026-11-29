@@ -22,6 +22,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.facefusion.mobile.ApiService
 import com.facefusion.mobile.ModelDownload
+import com.facefusion.mobile.onnx.OnnxSlot
+import com.facefusion.mobile.onnx.OnnxSlotInfo
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.res.stringResource
 import com.smk1.tamilaichat.R
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -186,6 +190,13 @@ fun SettingsScreen(
     /** Where models download from: [ModelDownload.SOURCE_HF] or [ModelDownload.SOURCE_MIRROR]. */
     downloadSource: String = ModelDownload.SOURCE_HF,
     onDownloadSource: (String) -> Unit = {},
+    onnxSlots: List<OnnxSlotInfo> = emptyList(),
+    onnxImporting: Boolean = false,
+    onnxStatusMessage: String? = null,
+    onUploadModelFile: () -> Unit = {},
+    onUploadModelFolder: () -> Unit = {},
+    onUploadOnnxSlot: (OnnxSlot) -> Unit = {},
+    onDeleteOnnxSlot: (OnnxSlot) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var confirming by remember { mutableStateOf<ModelRow?>(null) }
@@ -390,6 +401,117 @@ fun SettingsScreen(
             enabled = !ModelDownload.running,
         )
 
+        Spacer(Modifier.height(6.dp))
+
+        // Mobile Upload (.onnx + local .bin/.ncnn) alongside Auto Download
+        Caption("Upload Models from Mobile (.onnx & Local)")
+        Card(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "Auto Download works above, and you can also upload .onnx models (det_10g, w600k_r50, inswapper_128, hyperswap, gfpgan) or offline .bin/.ncnn files directly from your phone.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (onnxImporting) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                if (!onnxStatusMessage.isNullOrBlank()) {
+                    Text(
+                        onnxStatusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = onUploadModelFile,
+                        enabled = !onnxImporting,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("Upload File", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onUploadModelFolder,
+                        enabled = !onnxImporting,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("Import Folder", maxLines = 1)
+                    }
+                }
+            }
+        }
+        if (onnxSlots.isNotEmpty()) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(vertical = 4.dp)) {
+                    onnxSlots.forEachIndexed { idx, info ->
+                        if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    info.slot.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                if (info.valid && info.actualFileName != null) {
+                                    Text(
+                                        "${info.actualFileName}   ${mb(info.bytes)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    if (info.inputSummary.isNotBlank()) {
+                                        Text(
+                                            info.inputSummary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        info.slot.hint,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (info.valid) {
+                                TextButton(
+                                    onClick = { onDeleteOnnxSlot(info.slot) },
+                                    enabled = !onnxImporting,
+                                ) {
+                                    Text(
+                                        stringResource(R.string.set_delete),
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = { onUploadOnnxSlot(info.slot) },
+                                enabled = !onnxImporting,
+                            ) {
+                                Text(if (info.valid) "Replace" else "Upload")
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Spacer(Modifier.height(6.dp))
 
 
