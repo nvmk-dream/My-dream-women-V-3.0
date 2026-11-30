@@ -120,6 +120,11 @@ jobs:
           rm -rf /tmp/ff_upstream.apk /tmp/ff_apk_extract
           ls -lh "$DEST/"
 
+      - name: Sync Inpaint native plugin from inpaint-Hcode91-StableAndroid
+        run: |
+          chmod +x artifacts/tamil-ai-chat/scripts/sync-inpaint-native.sh
+          bash artifacts/tamil-ai-chat/scripts/sync-inpaint-native.sh
+
       - name: Expo Prebuild
         working-directory: artifacts/tamil-ai-chat
         env:
@@ -173,6 +178,20 @@ jobs:
           grep -q "com.facefusion.mobile.FaceFusionFileProvider" "$MANIFEST"
           grep -q "libcdsprpc.so" "$MANIFEST"
           echo "FaceFusion native libs, assets, provider, and activity verified!"
+
+      - name: Verify Inpaint native integration
+        run: |
+          MAIN_DIR="artifacts/tamil-ai-chat/android/app/src/main"
+          MANIFEST="$MAIN_DIR/AndroidManifest.xml"
+          test -f "$MAIN_DIR/jniLibs/arm64-v8a/libstableandroid.so"
+          test -f "$MAIN_DIR/assets/taesd.safetensors"
+          test -f "$MAIN_DIR/assets/florence_vocab.json"
+          test -f "$MAIN_DIR/res/layout/inpaint_activity_main.xml"
+          test -f "$MAIN_DIR/java/com/hcode91/stableandroid/MainActivity.kt"
+          test -f "$MAIN_DIR/java/com/smk1/tamilaichat/InpaintModule.kt"
+          grep -q "com.hcode91.stableandroid.MainActivity" "$MANIFEST"
+          grep -q "com.hcode91.stableandroid.WorkService" "$MANIFEST"
+          echo "Inpaint native libs, assets, layout, bridge, and activity verified!"
 
       - name: Inject custom icons via ImageMagick
         run: |

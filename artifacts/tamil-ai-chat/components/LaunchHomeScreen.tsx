@@ -35,6 +35,7 @@ const CARD_IMAGES = {
   imageToScript: require('../assets/images/home_card_image_to_script.png'),
   faceSwap: require('../assets/images/home_card_face_swap.png'),
   cloud: require('../assets/images/home_card_cloud.png'),
+  inpaint: require('../assets/images/home_card_inpaint.png'),
 };
 
 type Feature = {
@@ -81,10 +82,11 @@ export default function LaunchHomeScreen() {
     pageHeight - headerHeight - verticalGap * 2 - 12,
   );
   const tileWidth = Math.max(0, Math.floor((pageWidth - 32 - 16) / 3));
-  // Oblong card ratio: cards are portrait rectangles (~1.3x to 1.5x width) filling screen height to prevent bottom mt space
-  const heroHeight = Math.max(175, Math.min(Math.round(availableCardsAndHero * 0.38), 240));
-  const remainingForCards = Math.max(220, availableCardsAndHero - heroHeight - verticalGap);
-  const cardHeight = Math.max(Math.round(tileWidth * 1.32), Math.floor((remainingForCards - gridRowGap) / 2));
+  // Hero + 2x3 grid + Full-width bottom Inpaint card fit cleanly on screen
+  const heroHeight = Math.max(165, Math.min(Math.round(availableCardsAndHero * 0.34), 215));
+  const inpaintBannerHeight = Math.max(76, Math.min(Math.round(availableCardsAndHero * 0.14), 100));
+  const remainingForCards = Math.max(196, availableCardsAndHero - heroHeight - inpaintBannerHeight - verticalGap * 2);
+  const cardHeight = Math.max(Math.round(tileWidth * 1.08), Math.floor((remainingForCards - gridRowGap) / 2));
   const smallText = cardHeight < 135;
   const headerIconSize = Math.max(40, Math.min(54, headerHeight - 6));
 
@@ -114,6 +116,36 @@ export default function LaunchHomeScreen() {
       .catch(() => {});
     void checkRenderServer();
   }, []);
+
+  const openInpaintStudio = async () => {
+    if (Platform.OS !== 'android') {
+      Alert.alert('Android Only', 'Inpaint Studio runs natively on Android.');
+      return;
+    }
+    const studio = (NativeModules as {
+      InpaintStudio?: { openInpaint?: (opts: Record<string, string>) => Promise<boolean> };
+    }).InpaintStudio;
+    if (!studio?.openInpaint) {
+      Alert.alert('Inpaint Studio', 'Inpaint native module is not available in this build.');
+      return;
+    }
+    try {
+      const [serverUrl, customChars, stylesAll, stylesActive] = await Promise.all([
+        AsyncStorage.getItem('custom_server_url').catch(() => null),
+        AsyncStorage.getItem('cloud_custom_chars').catch(() => null),
+        AsyncStorage.getItem('photo_styles_cache_all').catch(() => null),
+        AsyncStorage.getItem('photo_styles_cache_active').catch(() => null),
+      ]);
+      const opts: Record<string, string> = {};
+      opts.cloudApiBase = serverUrl || 'https://my-dream-women-v-3-0.onrender.com';
+      if (customChars) opts.customCharsJson = customChars;
+      const styleRaw = stylesAll || stylesActive;
+      if (styleRaw) opts.photoStylesJson = styleRaw;
+      await studio.openInpaint(opts);
+    } catch (err: any) {
+      Alert.alert('Inpaint Studio', err?.message || 'Could not launch Inpaint Studio.');
+    }
+  };
 
   const toggleOnline = async () => {
     const next = !isOnline;
@@ -428,6 +460,32 @@ export default function LaunchHomeScreen() {
             </TouchableOpacity>
           ))}
         </View>
+
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Inpaint, Edit Images"
+          activeOpacity={0.86}
+          style={[styles.inpaintBannerCard, { width: '100%', height: inpaintBannerHeight }]}
+          onPress={openInpaintStudio}
+        >
+          <Image
+            source={CARD_IMAGES.inpaint}
+            style={styles.cardImage}
+            resizeMode="cover"
+          />
+          <LinearGradient
+            colors={['rgba(24, 32, 78, 0.25)', 'rgba(107, 33, 168, 0.55)', 'rgba(15, 23, 42, 0.85)']}
+            start={{ x: 0, y: 0.5 }}
+            end={{ x: 1, y: 0.5 }}
+            style={styles.inpaintBannerOverlay}
+          >
+            <View style={styles.cardTextCol}>
+              <Text numberOfLines={1} style={styles.inpaintBannerTitle}>Inpaint</Text>
+              <Text numberOfLines={1} style={styles.inpaintBannerSubtitle}>Edit Images</Text>
+            </View>
+            <Ionicons name="arrow-forward" size={22} color="#FFFFFF" />
+          </LinearGradient>
+        </TouchableOpacity>
       </View>
     </SafeAreaView>
   </ImageBackground>
@@ -532,5 +590,41 @@ const styles = StyleSheet.create({
   },
   cardArrow: {
     marginBottom: 2,
+  },
+  inpaintBannerCard: {
+    borderRadius: 24,
+    overflow: 'hidden',
+    borderWidth: 1.5,
+    borderColor: 'rgba(251, 207, 232, 0.85)',
+    backgroundColor: '#1E1B4B',
+    elevation: 5,
+    shadowColor: '#9333EA',
+    shadowOpacity: 0.28,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+  },
+  inpaintBannerOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    paddingHorizontal: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderRadius: 24,
+  },
+  inpaintBannerTitle: {
+    color: '#FFFFFF',
+    fontSize: 20,
+    fontWeight: '800',
+    letterSpacing: 0.3,
+    textShadowColor: 'rgba(0,0,0,0.65)',
+    textShadowRadius: 4,
+  },
+  inpaintBannerSubtitle: {
+    color: '#FCE7F3',
+    fontSize: 13,
+    fontWeight: '600',
+    marginTop: 2,
+    textShadowColor: 'rgba(0,0,0,0.6)',
+    textShadowRadius: 3,
   },
 });

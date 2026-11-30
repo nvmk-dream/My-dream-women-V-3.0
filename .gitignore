@@ -50,3 +50,9 @@ Thumbs.db
 
 # FaceFusion prebuilt arm64 native libraries (fetched during CI)
 artifacts/tamil-ai-chat/plugins/facefusion-native/jniLibs/
+
+# Inpaint synced native sources, resources, assets, and prebuilt arm64 libraries (fetched during CI)
+artifacts/tamil-ai-chat/plugins/inpaint-native/java/
+artifacts/tamil-ai-chat/plugins/inpaint-native/res/
+artifacts/tamil-ai-chat/plugins/inpaint-native/assets/
+artifacts/tamil-ai-chat/plugins/inpaint-native/jniLibs/

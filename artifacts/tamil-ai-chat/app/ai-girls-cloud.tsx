@@ -1409,6 +1409,34 @@ export default function AIGirlsCloudScreen() {
             <TouchableOpacity style={s.fullViewSave} onPress={() => handleSaveToGallery(fullView)} disabled={savingPhoto}>
               <View style={s.buttonContent}><Ionicons name="download-outline" size={18} color={ct.text} /><Text style={s.fullViewSaveTxt}>{savingPhoto ? 'Saving...' : 'Gallery Save'}</Text></View>
             </TouchableOpacity>
+            {Platform.OS === 'android' && (
+              <TouchableOpacity
+                style={s.fullViewSave}
+                onPress={async () => {
+                  const targetUrl = fullView.originalUrl || fullView.url;
+                  setFullView(null);
+                  const studio = (NativeModules as {
+                    InpaintStudio?: { openInpaint?: (opts: Record<string, string>) => Promise<boolean> };
+                  }).InpaintStudio;
+                  if (!studio?.openInpaint) {
+                    Alert.alert('Inpaint Studio', 'Inpaint module not available in this build.');
+                    return;
+                  }
+                  const [serverUrl, customChars] = await Promise.all([
+                    AsyncStorage.getItem('custom_server_url').catch(() => null),
+                    AsyncStorage.getItem(CUSTOM_CHARS_KEY).catch(() => null),
+                  ]);
+                  studio.openInpaint({
+                    sourceUrl: targetUrl,
+                    cloudApiBase: serverUrl || 'https://my-dream-women-v-3-0.onrender.com',
+                    ...(customChars ? { customCharsJson: customChars } : {}),
+                    photoStylesJson: JSON.stringify(photoStyles),
+                  }).catch((e: any) => Alert.alert('Inpaint', e?.message || 'Open failed'));
+                }}
+              >
+                <View style={s.buttonContent}><Ionicons name="brush-outline" size={18} color={ct.text} /><Text style={s.fullViewSaveTxt}>Inpaint</Text></View>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity style={s.fullViewDelete} onPress={() => { setFullView(null); handleDeletePhoto(fullView); }}>
               <Text style={s.fullViewDeleteTxt}>Delete</Text>
             </TouchableOpacity>
