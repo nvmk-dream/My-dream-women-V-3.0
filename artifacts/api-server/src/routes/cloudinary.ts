@@ -78,18 +78,28 @@ function trackMetaKey(folder: string): string {
   return "track_" + folder.replace(/[^a-zA-Z0-9]/g, "_");
 }
 
+function folderToTag(folder: string): string {
+  return "cfl_" + Buffer.from(folder, "utf8").toString("hex");
+}
+
+async function fetchRawMetaUrl(key: string, cl: CloudinaryClient): Promise<Response> {
+  try {
+    const info = await cl.api.resource(`my-girls/meta/${key}`, { resource_type: "raw" });
+    return await fetch(info.secure_url + `?_t=${Date.now()}`);
+  } catch {
+    const cloudName = cl.config().cloud_name || "dazmrxsyc";
+    return await fetch(`https://res.cloudinary.com/${cloudName}/raw/upload/my-girls/meta/${key}?_t=${Date.now()}`);
+  }
+}
+
 async function getTracked(folder: string, cl: CloudinaryClient): Promise<TrackEntry[]> {
   if (trackCache.has(folder)) return trackCache.get(folder)!;
   try {
     const key = trackMetaKey(folder);
-    const info = await cl.api.resource(`my-girls/meta/${key}`, { resource_type: "raw" });
-    const resp = await fetch(info.secure_url + `?_t=${Date.now()}`);
+    const resp = await fetchRawMetaUrl(key, cl);
+    if (!resp.ok) return [];
     const data = await resp.json() as TrackEntry[];
     const raw = Array.isArray(data) ? data : [];
-    // Self-heal: a since-fixed bug (broken asset_folder filter) previously wrote
-    // OTHER folders' photos into this folder's track file. Any entry whose
-    // public_id isn't actually inside this folder is pollution — drop it and
-    // persist the cleaned list so future reads don't need to re-filter.
     const prefix = folder + "/";
     const entries = raw.filter(e => typeof e.public_id === "string" && e.public_id.startsWith(prefix));
     trackCache.set(folder, entries);
@@ -259,6 +269,27 @@ router.get("/cloudinary/list", async (req, res) => {
             resource_type: "image",
           });
         }
+        try {
+          const cloudName = cl.config().cloud_name || "dazmrxsyc";
+          const tag = encodeURIComponent(folderToTag(folder));
+          const tagResp = await fetch(`https://res.cloudinary.com/${cloudName}/image/list/${tag}.json`);
+          if (tagResp.ok) {
+            const tagJson = await tagResp.json() as { resources?: any[] };
+            for (const r of tagJson.resources ?? []) {
+              if (!r?.public_id) continue;
+              const ext = r.format ? `.${r.format}` : "";
+              resources.push({
+                secure_url: `https://res.cloudinary.com/${cloudName}/image/upload/${r.public_id}${ext}`,
+                public_id: r.public_id,
+                width: r.width,
+                height: r.height,
+                created_at: r.created_at,
+                format: r.format,
+                resource_type: "image",
+              });
+            }
+          }
+        } catch {}
       }
 
       if (adminRaw.ok) {
@@ -503,8 +534,8 @@ router.get("/cloudinary/meta", async (req, res) => {
   const key = (req.query["key"] as string) || "custom_chars";
   try {
     const cl = cfg();
-    const info = await cl.api.resource(`my-girls/meta/${key}`, { resource_type: "raw" });
-    const resp = await fetch(info.secure_url);
+    const resp = await fetchRawMetaUrl(key, cl);
+    if (!resp.ok) { res.json({ data: null }); return; }
     const data = await resp.json();
     res.json({ data });
   } catch {
