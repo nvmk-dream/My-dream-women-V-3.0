@@ -1,0 +1,51 @@
+name: Auto-Sync FaceFusion Updates
+
+on:
+  schedule:
+    - cron: '11,26,41,56 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  check-facefusion-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check if a newer FaceFusion release needs MDW APK rebuild
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          LOC_URL="$(curl -sI "https://github.com/nvmk-dream/facefusion-mobile/releases/latest" \
+            | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r\n')"
+          FF_TAG="${LOC_URL##*/}"
+          if [ -z "$FF_TAG" ]; then
+            FF_TAG=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/nvmk-dream/facefusion-mobile/releases/latest" \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))' 2>/dev/null || true)
+          fi
+          if [ -z "$FF_TAG" ]; then
+            echo "Could not resolve latest FaceFusion release tag; skipping."
+            exit 0
+          fi
+          echo "Latest FaceFusion release: $FF_TAG"
+
+          MDW_NOTES=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/releases/latest" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin).get("body",""))' || echo "")
+          if echo "$MDW_NOTES" | grep -Fq "Synced FaceFusion: $FF_TAG"; then
+            echo "MDW latest release already includes $FF_TAG. Nothing to do."
+            exit 0
+          fi
+
+          ACTIVE_RUNS=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/build-apk.yml/runs?per_page=3" \
+            | python3 -c 'import json,sys; runs=json.load(sys.stdin).get("workflow_runs",[]); print(sum(1 for r in runs if r.get("status") in ("queued","in_progress")))')
+          if [ "${ACTIVE_RUNS:-0}" -gt 0 ]; then
+            echo "A build-apk.yml run is already active ($ACTIVE_RUNS). Skipping duplicate dispatch."
+            exit 0
+          fi
+
+          echo "New FaceFusion release detected ($FF_TAG)! Dispatching build-apk.yml..."
+          gh workflow run build-apk.yml -R "${{ github.repository }}" --ref main -f deploy_render=false

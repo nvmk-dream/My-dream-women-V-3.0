@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   repository_dispatch:
-    types: [inpaint-updated]
+    types: [inpaint-updated, facefusion-updated]
   workflow_dispatch:
     inputs:
       deploy_render:
@@ -128,6 +128,13 @@ jobs:
         run: |
           chmod +x artifacts/tamil-ai-chat/scripts/sync-inpaint-native.sh
           bash artifacts/tamil-ai-chat/scripts/sync-inpaint-native.sh
+
+      - name: Sync FaceFusion native plugin from facefusion-mobile (preserving MDW features)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          chmod +x artifacts/tamil-ai-chat/scripts/sync-facefusion-native.sh
+          bash artifacts/tamil-ai-chat/scripts/sync-facefusion-native.sh
 
       - name: Expo Prebuild
         working-directory: artifacts/tamil-ai-chat
@@ -290,7 +297,7 @@ jobs:
           sleep 2
           gh release create "$TAG" "$APK_NAME" \
             --title "My Dream Women — Build ${{ github.run_number }}" \
-            --notes "$(printf '%s\n\nSynced Inpaint: %s\n' "$(git log -1 --pretty='format:%B' HEAD)" "${INPAINT_RELEASE_TAG:-unknown}")" \
+            --notes "$(printf '%s\n\nSynced Inpaint: %s\nSynced FaceFusion: %s\n' "$(git log -1 --pretty='format:%B' HEAD)" "${INPAINT_RELEASE_TAG:-unknown}" "${FACEFUSION_RELEASE_TAG:-unknown}")" \
             --latest \
             --repo ${{ github.repository }}
           echo "https://github.com/${{ github.repository }}/releases/download/$TAG/$APK_NAME"

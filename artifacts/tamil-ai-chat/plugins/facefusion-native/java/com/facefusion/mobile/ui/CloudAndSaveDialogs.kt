@@ -248,7 +248,7 @@ fun AiGirlsCloudPickerDialog(
                         depth == 0 -> {
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(characters, key = { it.id }) { ch ->
-                                    val badgeColor = parseColorOrDefault(ch.colorHex, MdwPurple)
+                                    val badgeColor = parseColorOrDefault(ch.colorHex, MaterialTheme.colorScheme.primary)
                                     Surface(
                                         onClick = {
                                             selectedChar = ch
@@ -799,7 +799,7 @@ fun SaveDestinationDialog(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 items(characters, key = { it.id }) { ch ->
-                                    val badgeColor = parseColorOrDefault(ch.colorHex, MdwPurple)
+                                    val badgeColor = parseColorOrDefault(ch.colorHex, MaterialTheme.colorScheme.primary)
                                     Surface(
                                         onClick = {
                                             pickedChar = ch
