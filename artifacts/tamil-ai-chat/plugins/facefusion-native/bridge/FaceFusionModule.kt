@@ -27,4 +27,14 @@ class FaceFusionModule(private val reactContext: ReactApplicationContext) :
       }
     }
   }
+
+  @ReactMethod
+  fun consumeCloudSyncTracks(promise: Promise) {
+    try {
+      val json = com.facefusion.mobile.cloud.AiGirlsCloudRepository.consumePendingSyncTracks(reactContext)
+      promise.resolve(json)
+    } catch (error: Throwable) {
+      promise.resolve("[]")
+    }
+  }
 }

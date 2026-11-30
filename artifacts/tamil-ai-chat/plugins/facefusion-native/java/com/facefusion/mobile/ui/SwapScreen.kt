@@ -333,6 +333,10 @@ fun SwapScreen(
     onShareLog: () -> Unit,
     onSave: () -> Unit,
     onShare: () -> Unit,
+    onPickSourceCloud: () -> Unit = {},
+    onPickTargetCloud: () -> Unit = {},
+    onOpenDownloadPopup: () -> Unit = {},
+    onOpenOutputFullscreen: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val idle = !run.busy && !run.preparing
@@ -777,6 +781,35 @@ fun SwapScreen(
                 // NOT the shared zoom. The source is a different image from the target, so
                 // panning them together would be a gesture with no meaning.
                 zoom = null,
+                footer = {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 6.dp, start = 2.dp, end = 2.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onPickSource,
+                            enabled = idle,
+                            modifier = Modifier.weight(1f).height(36.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Icon(Icons.Default.Add, null, Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Mobile Gallery", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        Button(
+                            onClick = onPickSourceCloud,
+                            enabled = idle,
+                            modifier = Modifier.weight(1f).height(36.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Icon(painterResource(R.drawable.ic_cloud), null, Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Cloud", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                        }
+                    }
+                },
             ) {
                 // The kept-faces library, and a way to put this face in it. Left of the
                 // camera, and the library is reachable with NO source loaded -- restoring
@@ -972,6 +1005,33 @@ fun SwapScreen(
                              else null,
                 onPickMiss = if (showFaceBoxes && idle && lipPickMode) onPickLipMiss
                              else null,
+                footer = {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 6.dp, start = 2.dp, end = 2.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onPickTarget,
+                            enabled = idle,
+                            modifier = Modifier.weight(1f).height(34.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        ) {
+                            Text("Gallery", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        Button(
+                            onClick = onPickTargetCloud,
+                            enabled = idle,
+                            modifier = Modifier.weight(1f).height(34.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        ) {
+                            Icon(painterResource(R.drawable.ic_cloud), null, Modifier.size(13.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("Cloud", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                        }
+                    }
+                },
             ) {
                 // CAMERA, beside the gallery pick, and shown while the pane is EMPTY --
                 // which is when someone deciding what to swap needs it. Two buttons because
@@ -1470,110 +1530,192 @@ fun SwapScreen(
             }
         }
 
-        // ---------------------------------------------------------------- output
-        //
-        // The result was previously invisible in the app: Save and Share, and no way to see
-        // what you were about to save. A video gets a player with a scrub bar; an image
-        // result is a still, which is all there is to show.
-        if (outputFile != null) {
-            // SWIPE BETWEEN BATCH RESULTS. The indices of everything finished, and where
-            // the pane currently sits in that list.
-            val doneIx = batch.indices.filter { batch[it].output != null }
-            val cur = doneIx.indexOfFirst { batch[it].output == outputFile }
-            var drag by remember(outputFile) { mutableStateOf(0f) }
-            Box(
-                Modifier.pointerInput(doneIx.size, cur) {
-                    if (doneIx.size < 2 || cur < 0) return@pointerInput
-                    // ⚠ HORIZONTAL only, and accumulated to a threshold rather than acted
-                    // on per event. detectHorizontalDragGestures ignores a vertical-dominant
-                    // drag, so the page still scrolls with a finger on the video -- which
-                    // matters, because this pane is most of the screen.
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            val step = if (drag < -60f) 1 else if (drag > 60f) -1 else 0
-                            drag = 0f
-                            if (step != 0)
-                                doneIx.getOrNull(cur + step)?.let(onOpenBatchOutput)
-                        },
-                        onDragCancel = { drag = 0f },
-                    ) { change, amount -> drag += amount; change.consume() }
+        // ---------------------------------------------------------------- output preview card
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            border = BorderStroke(
+                width = if (hasOutput) 1.5.dp else 1.dp,
+                color = if (hasOutput) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outline,
+            ),
+            shadowElevation = if (hasOutput) 4.dp else 1.dp,
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Output Preview",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (hasOutput)
+                            MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        Text(
+                            text = when {
+                                outputFile != null -> "Video Ready"
+                                preview.swapped != null -> "Photo Ready"
+                                else -> "Waiting"
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (hasOutput)
+                                MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                    if (outputFile == null && preview.swapped != null) {
+                        TextButton(
+                            onClick = onOpenOutputFullscreen,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text("View", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
-            ) {
-                OutputPane(
-                    file = outputFile,
-                    height = paneHeight,
-                    onSaveFrame = onSaveFrame,
-                    partial = outputPartial,
-                    enabled = idle,
-                )
-            }
-            // Says the swipe exists. A gesture with nothing on screen to suggest it is a
-            // gesture only its author knows about -- which is what the batch queue itself
-            // had just been.
-            if (doneIx.size > 1 && cur >= 0) {
-                Text(
-                    stringResource(R.string.batch_output_of, cur + 1, doneIx.size),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = TextAlign.Center,
-                )
-            }
-        }
 
-        if (hasOutput) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Auto-save already put this clip in the gallery, so there is nothing to
-                // offer -- just a line saying where it went. Share stays: sending it
-                // somewhere is a different action from keeping it.
+                if (outputFile != null) {
+                    val doneIx = batch.indices.filter { batch[it].output != null }
+                    val cur = doneIx.indexOfFirst { batch[it].output == outputFile }
+                    var drag by remember(outputFile) { mutableStateOf(0f) }
+                    Box(
+                        Modifier.pointerInput(doneIx.size, cur) {
+                            if (doneIx.size < 2 || cur < 0) return@pointerInput
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    val step = if (drag < -60f) 1 else if (drag > 60f) -1 else 0
+                                    drag = 0f
+                                    if (step != 0)
+                                        doneIx.getOrNull(cur + step)?.let(onOpenBatchOutput)
+                                },
+                                onDragCancel = { drag = 0f },
+                            ) { change, amount -> drag += amount; change.consume() }
+                        }
+                    ) {
+                        OutputPane(
+                            file = outputFile,
+                            height = paneHeight,
+                            onSaveFrame = onSaveFrame,
+                            partial = outputPartial,
+                            enabled = idle,
+                        )
+                    }
+                    if (doneIx.size > 1 && cur >= 0) {
+                        Text(
+                            stringResource(R.string.batch_output_of, cur + 1, doneIx.size),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                } else if (preview.swapped != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 180.dp, max = 300.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable(enabled = idle, onClick = onOpenOutputFullscreen),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            bitmap = preview.swapped.asImageBitmap(),
+                            contentDescription = "Swapped Output Preview",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(110.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Pick Source & Target to preview swapped Output here",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+                }
+
                 if (outputAutoSaved) {
                     Text(
                         stringResource(R.string.swap_autosaved_to_gallery),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
                     )
-                } else {
-                    Button(onSave, enabled = idle, modifier = Modifier.weight(1f),
-                           shape = RoundedCornerShape(14.dp)) {
-                        Text(stringResource(if (saved) R.string.swap_saved_to_gallery
-                                            else R.string.swap_save_to_gallery))
-                    }
                 }
-                OutlinedButton(onShare, enabled = idle,
-                               shape = RoundedCornerShape(14.dp)) {
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(
+                        onClick = onOpenDownloadPopup,
+                        enabled = idle && hasOutput,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Icon(IconDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Download",
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onShare,
+                        enabled = idle && hasOutput,
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
                         Text(stringResource(R.string.swap_share))
                     }
-                // Deleting a render IS destructive -- minutes of NPU time, and the file is
-                // gone from the phone -- so this one asks, unlike the source and target
-                // buttons, which only drop a reference to a file the user still has.
-                //
-                // ⚠ VIDEO ONLY, and that is not an oversight. A still has no output file:
-                // its result is the swapped PANE, regenerated from the source and target
-                // whenever both are present. The button was shown for stills too and did
-                // nothing at all -- discardOutput() deletes outputFile, which is null on
-                // that path -- so it confirmed and then visibly ignored the answer.
-                //
-                // Clearing the pane instead would be worse, not better: the autowarm effect
-                // would redraw it within the same second. The way to get rid of a still's
-                // result is to remove the target, which has its own button on its own pane.
-                if (outputFile != null) {
-                    OutlinedButton({ confirmDeleteOutput = true }, enabled = idle,
-                                   shape = RoundedCornerShape(14.dp)) {
-                        Icon(Icons.Default.Delete, stringResource(R.string.out_delete),
-                             Modifier.size(18.dp))
+                    if (outputFile != null) {
+                        OutlinedButton(
+                            onClick = { confirmDeleteOutput = true },
+                            enabled = idle,
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Delete,
+                                stringResource(R.string.out_delete),
+                                Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
+
+                if (savedPath != null) {
+                    Text(
+                        savedPath,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
-            if (savedPath != null)
-                Text(
-                    savedPath,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
         }
 
         // ---------------------------------------------------------------- log

@@ -1,18 +1,21 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet,
   ScrollView, StatusBar, Linking, ImageBackground,
-  NativeModules, Platform, Alert,
+  NativeModules, Platform, Alert, AppState,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Stack, useRouter } from 'expo-router';
+import { Stack, useFocusEffect, useRouter } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { trackCloudinaryUpload } from '../services/api';
 
 const BG_IMAGE = require('../assets/images/cloud_spring_bg.png');
 
 type FaceFusionBridge = {
   openFaceFusion?: () => Promise<boolean>;
+  consumeCloudSyncTracks?: () => Promise<string>;
 };
 
 export default function FaceSwapScreen() {
@@ -36,6 +39,54 @@ export default function FaceSwapScreen() {
       Alert.alert('FaceFusion Studio', err?.message || 'Could not launch FaceFusion Studio.');
     }
   };
+
+  const syncNativeCloudSaves = useCallback(async () => {
+    if (Platform.OS !== 'android') return;
+    const studio = (NativeModules as { FaceFusionStudio?: FaceFusionBridge }).FaceFusionStudio;
+    if (!studio?.consumeCloudSyncTracks) return;
+    try {
+      const raw = await studio.consumeCloudSyncTracks();
+      const tracks = JSON.parse(raw || '[]');
+      if (!Array.isArray(tracks) || tracks.length === 0) return;
+      for (const t of tracks) {
+        const folder = typeof t?.folder === 'string' ? t.folder : '';
+        const publicId = typeof t?.public_id === 'string' ? t.public_id : '';
+        const url = typeof t?.url === 'string' ? t.url : '';
+        const charId = typeof t?.charId === 'string' ? t.charId : '';
+        const styleId = typeof t?.styleId === 'string' ? t.styleId : '';
+        if (!folder || !publicId || !url) continue;
+        trackCloudinaryUpload(folder, publicId, url).catch(() => {});
+        if (charId) {
+          const cacheKey = charId === 'common'
+            ? 'cloud_photos_common'
+            : `cloud_photos_${charId}_${styleId || 'normal'}`;
+          try {
+            const existingRaw = await AsyncStorage.getItem(cacheKey);
+            const existing = existingRaw ? JSON.parse(existingRaw) : [];
+            const list = Array.isArray(existing) ? existing : [];
+            if (!list.some((x: any) => x?.public_id === publicId)) {
+              await AsyncStorage.setItem(cacheKey, JSON.stringify([{ url, public_id: publicId }, ...list]));
+            }
+          } catch {}
+        }
+      }
+    } catch {}
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      syncNativeCloudSaves();
+    }, [syncNativeCloudSaves]),
+  );
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        syncNativeCloudSaves();
+      }
+    });
+    return () => sub.remove();
+  }, [syncNativeCloudSaves]);
 
   useEffect(() => {
     if (Platform.OS === 'android' && !autoLaunched.current) {

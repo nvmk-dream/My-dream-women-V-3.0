@@ -22,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import com.facefusion.mobile.ui.*
 import com.facefusion.mobile.onnx.*
+import com.facefusion.mobile.cloud.AiGirlsCloudRepository
+import com.facefusion.mobile.cloud.CloudUploadResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -531,6 +533,11 @@ class MainActivity : ComponentActivity() {
      * trim slider and the frame-rate control.
      */
     private var targetImage by mutableStateOf<Bitmap?>(null)
+    private var cloudPickerFor by mutableStateOf<CloudPickTarget?>(null)
+    private var savePopupOpen by mutableStateOf(false)
+    private var outputFullscreenOpen by mutableStateOf(false)
+    private var customSaveTreeUri by mutableStateOf<Uri?>(null)
+    private var customSaveFolderLabel by mutableStateOf<String?>(null)
 
     /** The target video's own frame rate, so the rate control can cap itself to it. */
     private var inputFps by mutableStateOf(30)
@@ -1104,6 +1111,20 @@ class MainActivity : ComponentActivity() {
         if (uri != null) importModelFolder(uri)
     }
 
+    private val pickCustomSaveFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            customSaveTreeUri = uri
+            customSaveFolderLabel = AiGirlsCloudRepository.setSavedCustomFolder(this, uri)
+            toast("Folder selected: " + (customSaveFolderLabel ?: "Custom Folder"))
+        }
+    }
+
     private fun importModelFile(uri: Uri, slot: OnnxSlot?) {
         onnxImporting = true
         onnxStatusMessage = "Importing model file..."
@@ -1608,6 +1629,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         BugReport.install(this)
         NativePipe.ensureLoaded()
+        AiGirlsCloudRepository.getSavedCustomFolder(this)?.let { customSaveTreeUri = it.first; customSaveFolderLabel = it.second }
         // BEFORE the first probe, and that ordering is the whole point: ModelPaths caches
         // the backend and the tier chain on first ask, so a runtime pinned in Settings and
         // applied any later would be ignored for the life of the process.
@@ -2102,6 +2124,10 @@ class MainActivity : ComponentActivity() {
                                     else outputFile?.let { saveToGallery(it) }
                                 },
                                 onShare = { shareResult() },
+                                onPickSourceCloud = { cloudPickerFor = CloudPickTarget.SOURCE },
+                                onPickTargetCloud = { cloudPickerFor = CloudPickTarget.TARGET },
+                                onOpenDownloadPopup = { savePopupOpen = true },
+                                onOpenOutputFullscreen = { if (swappedFrame != null) outputFullscreenOpen = true },
                             )
 
                             Screen.Live -> LiveScreen(
@@ -2297,6 +2323,52 @@ class MainActivity : ComponentActivity() {
                                     Text(stringResource(R.string.common_cancel))
                                 }
                             },
+                        )
+                    }
+
+                    cloudPickerFor?.let { kind ->
+                        AiGirlsCloudPickerDialog(
+                            targetType = kind,
+                            onPickedUri = { uri ->
+                                cloudPickerFor = null
+                                if (kind == CloudPickTarget.SOURCE) {
+                                    setSourceFrom(uri)
+                                } else {
+                                    loadTargetImage(uri)
+                                }
+                            },
+                            onDismiss = { cloudPickerFor = null },
+                        )
+                    }
+
+                    if (savePopupOpen) {
+                        val hasStillOut = (targetImage != null && !photoMakesVideo && swappedFrame != null) ||
+                            (outputFile == null && swappedFrame != null)
+                        SaveDestinationDialog(
+                            hasPhotoOutput = hasStillOut,
+                            hasVideoOutput = outputFile != null,
+                            previewBitmap = swappedFrame,
+                            customFolderLabel = customSaveFolderLabel,
+                            hasCustomFolder = customSaveTreeUri != null,
+                            onPickCustomFolder = { pickCustomSaveFolder.launch(customSaveTreeUri) },
+                            onSaveToCustomFolder = { saveOutputToCustomFolder() },
+                            onSaveToDefaultGallery = {
+                                if (targetImage != null && !photoMakesVideo) saveSwappedStill()
+                                else if (outputFile != null) saveToGallery(outputFile!!)
+                                else saveSwappedStill()
+                            },
+                            onUploadToCloud = { charId, styleId ->
+                                uploadCurrentOutputToCloud(charId, styleId)
+                            },
+                            onDismiss = { savePopupOpen = false },
+                        )
+                    }
+
+                    if (outputFullscreenOpen && swappedFrame != null) {
+                        OutputFullscreenDialog(
+                            bitmap = swappedFrame!!,
+                            onDownload = { savePopupOpen = true },
+                            onDismiss = { outputFullscreenOpen = false },
                         )
                     }
 
@@ -3307,7 +3379,10 @@ class MainActivity : ComponentActivity() {
         resetSwapPersonState()
         dropLipReferenceFace()
         lipPickMode = false
-        if (contentResolver.getType(uri)?.startsWith("image/") == true) {
+        val isFileImg = uri.scheme == "file" && uri.path?.lowercase()?.let {
+            it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".png") || it.endsWith(".webp") || it.endsWith(".bmp")
+        } == true
+        if (contentResolver.getType(uri)?.startsWith("image/") == true || isFileImg) {
             loadTargetImage(uri)
             return
         }
@@ -5285,6 +5360,64 @@ class MainActivity : ComponentActivity() {
      * [refreshSwapped] before it was ever drawn, so saving what is displayed cannot save
      * anything the gate has not already passed.
      */
+    private fun saveOutputToCustomFolder() {
+        val treeUri = customSaveTreeUri ?: run {
+            toast("Select a mobile custom folder first")
+            return
+        }
+        val folderName = customSaveFolderLabel ?: "Custom Folder"
+        val isPhoto = targetImage != null && !photoMakesVideo
+        if (isPhoto || outputFile == null) {
+            val bmp = swappedFrame ?: return
+            lifecycleScope.launch {
+                val name = "facefusion_%d.png".format(System.currentTimeMillis())
+                val r = AiGirlsCloudRepository.saveBitmapToTreeFolder(this@MainActivity, treeUri, bmp, name)
+                r.onSuccess { uri ->
+                    savedUri = uri
+                    savedPathLabel = "$folderName/$name"
+                    status = getString(R.string.status_saved_pictures)
+                    toast(getString(R.string.toast_saved_to, savedPathLabel!!))
+                }.onFailure {
+                    status = getString(R.string.status_save_failed, it.message ?: "")
+                    toast(status)
+                }
+            }
+        } else {
+            val file = outputFile ?: return
+            lifecycleScope.launch {
+                val r = AiGirlsCloudRepository.saveFileToTreeFolder(
+                    this@MainActivity,
+                    treeUri,
+                    file,
+                    "video/mp4",
+                    file.name,
+                )
+                r.onSuccess { uri ->
+                    savedUri = uri
+                    savedPathLabel = "$folderName/${file.name}"
+                    status = getString(R.string.status_saved_movies)
+                    toast(getString(R.string.toast_saved_to, savedPathLabel!!))
+                }.onFailure {
+                    status = getString(R.string.status_save_failed, it.message ?: "")
+                    toast(status)
+                }
+            }
+        }
+    }
+
+    private suspend fun uploadCurrentOutputToCloud(charId: String, styleId: String): Result<CloudUploadResult> {
+        val bmp = swappedFrame ?: return Result.failure(IllegalStateException("No swapped photo output ready"))
+        val res = AiGirlsCloudRepository.uploadBitmapToCloud(this, bmp, charId, styleId)
+        res.onSuccess { uploaded ->
+            savedPathLabel = "Cloud: ${uploaded.folder}"
+            status = "Saved to Cloud (${uploaded.folder})"
+            toast("Saved to Cloud (${uploaded.folder})")
+        }.onFailure { err ->
+            status = "Cloud upload failed: ${err.message ?: ""}"
+        }
+        return res
+    }
+
     private fun saveSwappedStill() {
         val bmp = swappedFrame ?: return
         lifecycleScope.launch {

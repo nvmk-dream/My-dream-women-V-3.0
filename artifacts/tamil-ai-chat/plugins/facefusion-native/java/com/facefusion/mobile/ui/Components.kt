@@ -249,6 +249,7 @@ fun PreviewPane(
      */
     onPickMiss: (() -> Unit)? = null,
     trailing: @Composable RowScope.() -> Unit = {},
+    footer: (@Composable () -> Unit)? = null,
 ) {
     // ONE container around the caption row AND the image, rather than a caption floating
     // above a rounded box. The label and its buttons sat flush against the pane's outer
@@ -500,6 +501,7 @@ fun PreviewPane(
             }
             overlay?.invoke(this)
         }
+        footer?.invoke()
     }
 }
 
