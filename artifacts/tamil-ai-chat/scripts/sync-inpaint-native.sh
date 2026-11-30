@@ -48,6 +48,11 @@ fi
 
 echo "[sync-inpaint] Fetching latest Inpaint release APK URL..."
 RELEASE_JSON="$(curl -fsSL "$INPAINT_API_URL")"
+INPAINT_TAG="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read()).get("tag_name",""))' <<< "$RELEASE_JSON")"
+if [ -n "${GITHUB_ENV:-}" ] && [ -n "$INPAINT_TAG" ]; then
+  echo "INPAINT_RELEASE_TAG=$INPAINT_TAG" >> "$GITHUB_ENV"
+fi
+echo "[sync-inpaint] Upstream release tag: ${INPAINT_TAG:-unknown}"
 APK_URL="$(python3 -c '
 import json, sys
 d = json.loads(sys.stdin.read())

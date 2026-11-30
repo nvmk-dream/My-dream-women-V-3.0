@@ -1,6 +1,8 @@
 name: Build APK
 
 on:
+  repository_dispatch:
+    types: [inpaint-updated]
   workflow_dispatch:
     inputs:
       deploy_render:
@@ -286,7 +288,9 @@ jobs:
           sleep 2
           gh release create "$TAG" "$APK_NAME" \
             --title "My Dream Women — Build ${{ github.run_number }}" \
-            --notes "$(git log -1 --pretty='format:%B' HEAD)" \
+            --notes "$(git log -1 --pretty='format:%B' HEAD)
+
+Synced Inpaint: ${INPAINT_RELEASE_TAG:-unknown}" \
             --latest \
             --repo ${{ github.repository }}
           echo "https://github.com/${{ github.repository }}/releases/download/$TAG/$APK_NAME"
