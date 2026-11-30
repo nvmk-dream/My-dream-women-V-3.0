@@ -2,7 +2,7 @@ name: Auto-Sync Inpaint Updates
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -17,8 +17,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          INPAINT_TAG=$(curl -fsSL "https://api.github.com/repos/nvmk-dream/inpaint-Hcode91-StableAndroid/releases/latest" \
-            | python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))')
+          LOC_URL="$(curl -sI "https://github.com/nvmk-dream/inpaint-Hcode91-StableAndroid/releases/latest" \
+            | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r\n')"
+          INPAINT_TAG="${LOC_URL##*/}"
+          if [ -z "$INPAINT_TAG" ]; then
+            INPAINT_TAG=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/nvmk-dream/inpaint-Hcode91-StableAndroid/releases/latest" \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))' 2>/dev/null || true)
+          fi
           if [ -z "$INPAINT_TAG" ]; then
             echo "Could not resolve latest Inpaint release tag; skipping."
             exit 0

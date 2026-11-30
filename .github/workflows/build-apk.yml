@@ -123,6 +123,8 @@ jobs:
           ls -lh "$DEST/"
 
       - name: Sync Inpaint native plugin from inpaint-Hcode91-StableAndroid
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           chmod +x artifacts/tamil-ai-chat/scripts/sync-inpaint-native.sh
           bash artifacts/tamil-ai-chat/scripts/sync-inpaint-native.sh
@@ -288,7 +290,7 @@ jobs:
           sleep 2
           gh release create "$TAG" "$APK_NAME" \
             --title "My Dream Women — Build ${{ github.run_number }}" \
-            --notes "$(git log -1 --pretty='format:%B' HEAD)\n\nSynced Inpaint: ${INPAINT_RELEASE_TAG:-unknown}" \
+            --notes "$(printf '%s\n\nSynced Inpaint: %s\n' "$(git log -1 --pretty='format:%B' HEAD)" "${INPAINT_RELEASE_TAG:-unknown}")" \
             --latest \
             --repo ${{ github.repository }}
           echo "https://github.com/${{ github.repository }}/releases/download/$TAG/$APK_NAME"
