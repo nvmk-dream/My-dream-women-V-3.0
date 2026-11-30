@@ -8,6 +8,67 @@ type TrackEntry = { url: string; public_id: string; created_at: string };
 const trackCache   = new Map<string, TrackEntry[]>(); // in-memory for speed
 const syncedFolders = new Set<string>(); // folders already Admin-API-synced this session
 
+type CachedList = { images: any[]; expiresAt: number };
+const LIST_CACHE_TTL_MS = 3 * 60 * 1000;
+const listCache = new Map<string, CachedList>();
+
+function invalidateListCache(folder?: string) {
+  if (!folder) {
+    listCache.clear();
+    return;
+  }
+  const parts = folder.split("/");
+  while (parts.length > 0) {
+    listCache.delete(parts.join("/"));
+    parts.pop();
+  }
+}
+
+async function fetchAllByFolder(
+  cl: CloudinaryClient,
+  folder: string,
+  resource_type: "image" | "raw",
+): Promise<{ ok: boolean; resources: any[] }> {
+  const resources: any[] = [];
+  let ok = false;
+
+  try {
+    let nextCursor: string | undefined = undefined;
+    for (let page = 0; page < 20; page++) {
+      const opts: any = { max_results: 500, resource_type };
+      if (nextCursor) opts.next_cursor = nextCursor;
+      const r = await (cl.api as any).resources_by_asset_folder(folder, opts);
+      if (Array.isArray(r?.resources)) resources.push(...r.resources);
+      nextCursor = r?.next_cursor;
+      if (!nextCursor) break;
+    }
+    ok = true;
+  } catch {}
+
+  if (resources.length === 0) {
+    try {
+      const prefix = folder.endsWith("/") ? folder : folder + "/";
+      let nextCursor: string | undefined = undefined;
+      for (let page = 0; page < 20; page++) {
+        const opts: any = {
+          type: "upload",
+          resource_type,
+          prefix,
+          max_results: 500,
+        };
+        if (nextCursor) opts.next_cursor = nextCursor;
+        const r = await cl.api.resources(opts);
+        if (Array.isArray(r?.resources)) resources.push(...r.resources);
+        nextCursor = r?.next_cursor;
+        if (!nextCursor) break;
+      }
+      ok = true;
+    } catch {}
+  }
+
+  return { ok, resources };
+}
+
 function cfg() {
   return configureCloudinary("Cloudinary");
 }
@@ -143,6 +204,7 @@ router.post("/cloudinary/upload", async (req, res) => {
       folder,
       resource_type: "image",
     });
+    invalidateListCache(folder);
     res.json({ url: result.secure_url, public_id: result.public_id, width: result.width, height: result.height });
   } catch (err: any) {
     req.log.error({ err }, "Cloudinary upload failed");
@@ -153,42 +215,64 @@ router.post("/cloudinary/upload", async (req, res) => {
 router.get("/cloudinary/list", async (req, res) => {
     try {
       const folder = (req.query["folder"] as string) || "my-girls";
-      const cl = cfg();
-      const resources: any[] = [];
-
-      // Keep tracked uploads as a fast/offline-safe source, then reconcile with
-      // Cloudinary Admin API for both image and raw resource types.
-      const tracked = await getTracked(folder, cl);
-      for (const item of tracked) {
-        resources.push({
-          secure_url: item.url,
-          public_id: item.public_id,
-          created_at: item.created_at,
-          resource_type: String(item.url).includes("/raw/upload/") ? "raw" : "image",
-        });
+      const forceRefresh = req.query["refresh"] === "1";
+      const cached = !forceRefresh ? listCache.get(folder) : undefined;
+      if (cached && cached.expiresAt > Date.now()) {
+        res.json({ images: cached.images, source: "cloudinary_cached" });
+        return;
       }
 
-      for (const resource_type of ["image", "raw"] as const) {
-        let found: any[] = [];
-        try {
-          const r = await (cl.api as any).resources_by_asset_folder(folder, {
-            max_results: 100,
-            resource_type,
-          });
-          if (r?.resources?.length) found = r.resources;
-        } catch {}
-        if (found.length === 0) {
-          try {
-            const r = await cl.api.resources({
-              type: "upload",
-              resource_type,
-              prefix: folder.endsWith("/") ? folder : folder + "/",
-              max_results: 100,
+      const cl = cfg();
+      const resources: any[] = [];
+      const tracked = await getTracked(folder, cl);
+
+      const [adminImg, adminRaw] = await Promise.all([
+        fetchAllByFolder(cl, folder, "image"),
+        fetchAllByFolder(cl, folder, "raw"),
+      ]);
+
+      const now = Date.now();
+      const RECENT_GRACE_MS = 3 * 60 * 1000;
+
+      if (adminImg.ok) {
+        resources.push(...adminImg.resources);
+        const adminImgIds = new Set(adminImg.resources.map((r: any) => r?.public_id).filter(Boolean));
+        for (const item of tracked) {
+          if (String(item.url).includes("/raw/upload/")) continue;
+          const ts = Date.parse(item.created_at || "");
+          if (!adminImgIds.has(item.public_id) && Number.isFinite(ts) && now - ts < RECENT_GRACE_MS) {
+            resources.push({
+              secure_url: item.url,
+              public_id: item.public_id,
+              created_at: item.created_at,
+              resource_type: "image",
             });
-            if (r?.resources?.length) found = r.resources;
-          } catch {}
+          }
         }
-        resources.push(...found);
+      } else {
+        for (const item of tracked) {
+          if (String(item.url).includes("/raw/upload/")) continue;
+          resources.push({
+            secure_url: item.url,
+            public_id: item.public_id,
+            created_at: item.created_at,
+            resource_type: "image",
+          });
+        }
+      }
+
+      if (adminRaw.ok) {
+        resources.push(...adminRaw.resources);
+      } else {
+        for (const item of tracked) {
+          if (!String(item.url).includes("/raw/upload/")) continue;
+          resources.push({
+            secure_url: item.url,
+            public_id: item.public_id,
+            created_at: item.created_at,
+            resource_type: "raw",
+          });
+        }
       }
 
       const unique = new Map<string, any>();
@@ -210,6 +294,26 @@ router.get("/cloudinary/list", async (req, res) => {
           fileName: r.original_filename || String(r.public_id).split("/").pop(),
         }))
         .sort((a: any, b: any) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+
+      // Sync authoritative full list back to track store so fallback never truncates to 27
+      if (adminImg.ok && images.length > 0) {
+        const reconciled: TrackEntry[] = images
+          .filter((im: any) => !String(im.public_id).endsWith("/placeholder") && !String(im.public_id).endsWith("/.folder_init"))
+          .map((im: any) => ({
+            url: im.url,
+            public_id: im.public_id,
+            created_at: im.created_at || new Date().toISOString(),
+          }));
+        const oldSig = tracked.map((t) => t.public_id).join("|");
+        const newSig = reconciled.map((t) => t.public_id).join("|");
+        if (oldSig !== newSig) {
+          saveTracked(folder, reconciled, cl).catch(() => {});
+        }
+      }
+
+      if (adminImg.ok || adminRaw.ok) {
+        listCache.set(folder, { images, expiresAt: Date.now() + LIST_CACHE_TTL_MS });
+      }
       res.json({ images, source: "cloudinary_image_and_raw" });
     } catch (err: any) {
       req.log.error({ err }, "Cloudinary list failed");
@@ -310,7 +414,12 @@ router.delete("/cloudinary/delete", async (req, res) => {
           await saveTracked(folder, filtered, cl);
         }
       } catch { /* best-effort */ }
+      listCache.delete(folder);
       parts.pop(); // move up one level
+    }
+    for (const [k, v] of listCache.entries()) {
+      const next = v.images.filter((im: any) => im.public_id !== public_id);
+      if (next.length !== v.images.length) listCache.set(k, { ...v, images: next });
     }
 
     res.json({ success: true, result: result?.result });
@@ -379,6 +488,7 @@ router.post("/cloudinary/track", async (req, res) => {
     if (!existing.find(e => e.public_id === public_id)) {
       const updated = [entry, ...existing];
       trackCache.set(folder, updated); // immediate in-memory update
+      invalidateListCache(folder);
       saveTracked(folder, updated, cl).catch(() => {}); // async save to Cloudinary meta
     }
     res.json({ ok: true });
@@ -543,6 +653,7 @@ router.delete("/cloudinary/delete-style-folder", async (req, res) => {
       // reappear through /cloudinary/list even after the Cloudinary delete.
       try { await saveTracked(folder, [], cl); } catch {}
       trackCache.delete(folder);
+      invalidateListCache(folder);
       syncedFolders.delete(folder);
       try {
         await (cl.api as any).delete_folder(folder);
