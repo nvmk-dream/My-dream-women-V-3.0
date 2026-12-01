@@ -11,6 +11,8 @@ import {
   Alert,
   Dimensions,
   PanResponder,
+  NativeModules,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -35,6 +37,9 @@ const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const PHOTO_COL = 3;
 const PHOTO_SIZE = Math.floor((SCREEN_WIDTH - 24 - 8 * (PHOTO_COL - 1)) / PHOTO_COL);
 const CROP_BOX = Math.min(SCREEN_WIDTH - 48, 300);
+
+const MIN_ZOOM = 0.4;
+const MAX_ZOOM = 4.0;
 
 type Step = 'char' | 'style' | 'photos' | 'crop';
 
@@ -67,6 +72,21 @@ interface CloudAvatarPickerModalProps {
   onApply: (result: SavedCloudAvatarResult) => void;
   onFallbackPasteUrl?: (slot: 'main' | 'normal' | 'presana') => void;
 }
+
+const InpaintNativeBridge = NativeModules.InpaintStudio as
+  | {
+      renderSquareCrop?: (
+        srcPath: string,
+        destPath: string,
+        leftRatio: number,
+        topRatio: number,
+        widthRatio: number,
+        heightRatio: number,
+        outSize: number,
+        blurBackground: boolean,
+      ) => Promise<string>;
+    }
+  | undefined;
 
 function buildCloudinaryOriginalUrl(publicId: string): string {
   const encoded = publicId
@@ -142,7 +162,6 @@ export default function CloudAvatarPickerModal({
   const [photos, setPhotos] = useState<CloudPhotoItem[]>([]);
   const [loadingPhotos, setLoadingPhotos] = useState(false);
 
-
   // Cropper state
   const [localCropUri, setLocalCropUri] = useState<string | null>(null);
   const [imgDims, setImgDims] = useState<{ width: number; height: number } | null>(null);
@@ -152,10 +171,19 @@ export default function CloudAvatarPickerModal({
   const [savingCrop, setSavingCrop] = useState(false);
   const [savedResult, setSavedResult] = useState<SavedCloudAvatarResult | null>(null);
 
-  const dragStartPan = useRef({ x: 0, y: 0 });
   const panRef = useRef({ x: 0, y: 0 });
   const zoomRef = useRef(1);
   const imgDimsRef = useRef<{ width: number; height: number } | null>(null);
+
+  // Multi-touch pinch + 1-finger pan + double-tap tracking
+  const isPinchingRef = useRef(false);
+  const pinchStartDistRef = useRef(0);
+  const pinchStartZoomRef = useRef(1);
+  const pinchStartPanRef = useRef({ x: 0, y: 0 });
+  const pinchStartMidRef = useRef({ x: 0, y: 0 });
+  const prevSingleTouchRef = useRef<{ x: number; y: number } | null>(null);
+  const tapMovedRef = useRef(false);
+  const lastTapTsRef = useRef(0);
 
   useEffect(() => { panRef.current = pan; }, [pan]);
   useEffect(() => { zoomRef.current = zoom; }, [zoom]);
@@ -181,13 +209,19 @@ export default function CloudAvatarPickerModal({
     [basePersonas, customChars],
   );
 
-  const clampPan = (nx: number, ny: number, z: number, dims: { width: number; height: number } | null) => {
+  const clampPan = (
+    nx: number,
+    ny: number,
+    z: number,
+    dims: { width: number; height: number } | null,
+  ) => {
     if (!dims || dims.width <= 0 || dims.height <= 0) return { x: 0, y: 0 };
     const baseScale = Math.max(CROP_BOX / dims.width, CROP_BOX / dims.height);
     const dispW = dims.width * baseScale * z;
     const dispH = dims.height * baseScale * z;
-    const maxX = Math.max(0, (dispW - CROP_BOX) / 2);
-    const maxY = Math.max(0, (dispH - CROP_BOX) / 2);
+    // Allow panning up to image edges (>=1x) or inside crop box (<1x)
+    const maxX = Math.abs(dispW - CROP_BOX) / 2;
+    const maxY = Math.abs(dispH - CROP_BOX) / 2;
     return {
       x: Math.max(-maxX, Math.min(maxX, nx)),
       y: Math.max(-maxY, Math.min(maxY, ny)),
@@ -199,18 +233,120 @@ export default function CloudAvatarPickerModal({
       PanResponder.create({
         onStartShouldSetPanResponder: () => true,
         onMoveShouldSetPanResponder: () => true,
-        onPanResponderGrant: () => {
-          dragStartPan.current = { ...panRef.current };
+        onPanResponderGrant: evt => {
+          const touches = evt.nativeEvent.touches ?? [];
+          tapMovedRef.current = false;
+          if (touches.length >= 2) {
+            const dx = touches[0].pageX - touches[1].pageX;
+            const dy = touches[0].pageY - touches[1].pageY;
+            isPinchingRef.current = true;
+            pinchStartDistRef.current = Math.hypot(dx, dy);
+            pinchStartZoomRef.current = zoomRef.current;
+            pinchStartPanRef.current = { ...panRef.current };
+            pinchStartMidRef.current = {
+              x: (touches[0].pageX + touches[1].pageX) / 2,
+              y: (touches[0].pageY + touches[1].pageY) / 2,
+            };
+            prevSingleTouchRef.current = null;
+          } else if (touches.length === 1) {
+            isPinchingRef.current = false;
+            prevSingleTouchRef.current = { x: touches[0].pageX, y: touches[0].pageY };
+          }
         },
-        onPanResponderMove: (_, gestureState) => {
-          const next = clampPan(
-            dragStartPan.current.x + gestureState.dx,
-            dragStartPan.current.y + gestureState.dy,
-            zoomRef.current,
-            imgDimsRef.current,
-          );
-          setPan(next);
-          setSavedResult(null);
+        onPanResponderMove: evt => {
+          const touches = evt.nativeEvent.touches ?? [];
+          if (touches.length >= 2) {
+            tapMovedRef.current = true;
+            const dx = touches[0].pageX - touches[1].pageX;
+            const dy = touches[0].pageY - touches[1].pageY;
+            const dist = Math.hypot(dx, dy);
+            const mid = {
+              x: (touches[0].pageX + touches[1].pageX) / 2,
+              y: (touches[0].pageY + touches[1].pageY) / 2,
+            };
+
+            if (!isPinchingRef.current || pinchStartDistRef.current <= 8) {
+              isPinchingRef.current = true;
+              pinchStartDistRef.current = dist;
+              pinchStartZoomRef.current = zoomRef.current;
+              pinchStartPanRef.current = { ...panRef.current };
+              pinchStartMidRef.current = mid;
+              prevSingleTouchRef.current = null;
+              return;
+            }
+
+            const ratio = dist / pinchStartDistRef.current;
+            const nextZoom = Math.max(
+              MIN_ZOOM,
+              Math.min(MAX_ZOOM, Number((pinchStartZoomRef.current * ratio).toFixed(3))),
+            );
+            const zFactor = nextZoom / pinchStartZoomRef.current;
+            const nextPan = clampPan(
+              pinchStartPanRef.current.x * zFactor + (mid.x - pinchStartMidRef.current.x),
+              pinchStartPanRef.current.y * zFactor + (mid.y - pinchStartMidRef.current.y),
+              nextZoom,
+              imgDimsRef.current,
+            );
+            zoomRef.current = nextZoom;
+            panRef.current = nextPan;
+            setZoom(nextZoom);
+            setPan(nextPan);
+            setSavedResult(null);
+            return;
+          }
+
+          if (touches.length === 1) {
+            if (isPinchingRef.current) {
+              // Seamless 2-finger -> 1-finger handoff without jump
+              isPinchingRef.current = false;
+              prevSingleTouchRef.current = { x: touches[0].pageX, y: touches[0].pageY };
+              return;
+            }
+            if (!prevSingleTouchRef.current) {
+              prevSingleTouchRef.current = { x: touches[0].pageX, y: touches[0].pageY };
+              return;
+            }
+            const dx = touches[0].pageX - prevSingleTouchRef.current.x;
+            const dy = touches[0].pageY - prevSingleTouchRef.current.y;
+            if (Math.abs(dx) > 2 || Math.abs(dy) > 2) tapMovedRef.current = true;
+            prevSingleTouchRef.current = { x: touches[0].pageX, y: touches[0].pageY };
+
+            const nextPan = clampPan(
+              panRef.current.x + dx,
+              panRef.current.y + dy,
+              zoomRef.current,
+              imgDimsRef.current,
+            );
+            panRef.current = nextPan;
+            setPan(nextPan);
+            setSavedResult(null);
+          }
+        },
+        onPanResponderRelease: () => {
+          if (!tapMovedRef.current && !isPinchingRef.current) {
+            const now = Date.now();
+            if (now - lastTapTsRef.current < 280) {
+              const targetZoom = Math.abs(zoomRef.current - 1) < 0.15 ? 2.0 : 1.0;
+              const nextPan =
+                targetZoom === 1.0
+                  ? { x: 0, y: 0 }
+                  : clampPan(panRef.current.x, panRef.current.y, targetZoom, imgDimsRef.current);
+              zoomRef.current = targetZoom;
+              panRef.current = nextPan;
+              setZoom(targetZoom);
+              setPan(nextPan);
+              setSavedResult(null);
+              lastTapTsRef.current = 0;
+            } else {
+              lastTapTsRef.current = now;
+            }
+          }
+          isPinchingRef.current = false;
+          prevSingleTouchRef.current = null;
+        },
+        onPanResponderTerminate: () => {
+          isPinchingRef.current = false;
+          prevSingleTouchRef.current = null;
         },
       }),
     [],
@@ -247,7 +383,6 @@ export default function CloudAvatarPickerModal({
           }
         } catch {}
 
-        // Preload profile avatars for character folder cards
         const ids = [
           ...ALL_PERSONAS.filter(p => p.gender === 'female').map(p => p.id),
           ...localList.map(c => c.id),
@@ -344,6 +479,8 @@ export default function CloudAvatarPickerModal({
     setLoadingCropSrc(true);
     setLocalCropUri(null);
     setImgDims(null);
+    zoomRef.current = 1;
+    panRef.current = { x: 0, y: 0 };
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setSavedResult(null);
@@ -367,9 +504,13 @@ export default function CloudAvatarPickerModal({
   };
 
   const updateZoom = (nextZoom: number) => {
-    const clamped = Math.max(1, Math.min(3.2, Number(nextZoom.toFixed(2))));
+    const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(nextZoom.toFixed(2))));
+    const nextPan =
+      clamped === 1 ? { x: 0, y: 0 } : clampPan(panRef.current.x, panRef.current.y, clamped, imgDimsRef.current);
+    zoomRef.current = clamped;
+    panRef.current = nextPan;
     setZoom(clamped);
-    setPan(prev => clampPan(prev.x, prev.y, clamped, imgDims));
+    setPan(nextPan);
     setSavedResult(null);
   };
 
@@ -382,46 +523,66 @@ export default function CloudAvatarPickerModal({
       const dispW = imgDims.width * totalScale;
       const dispH = imgDims.height * totalScale;
 
-      const visLeft = dispW / 2 - pan.x - CROP_BOX / 2;
-      const visTop = dispH / 2 - pan.y - CROP_BOX / 2;
+      const leftPx = (CROP_BOX - dispW) / 2 + pan.x;
+      const topPx = (CROP_BOX - dispH) / 2 + pan.y;
 
-      const originX = Math.max(0, Math.min(imgDims.width - 1, Math.round(visLeft / totalScale)));
-      const originY = Math.max(0, Math.min(imgDims.height - 1, Math.round(visTop / totalScale)));
-      const rawW = Math.max(1, Math.min(imgDims.width - originX, Math.round(CROP_BOX / totalScale)));
-      const rawH = Math.max(1, Math.min(imgDims.height - originY, Math.round(CROP_BOX / totalScale)));
-      const side = Math.max(1, Math.min(rawW, rawH));
-
-      const cropped = await ImageManipulator.manipulateAsync(
-        localCropUri,
-        [
-          { crop: { originX, originY, width: side, height: side } },
-          { resize: { width: 768, height: 768 } },
-        ],
-        { compress: 0.9, format: ImageManipulator.SaveFormat.JPEG, base64: true },
-      );
-
-      // Keep a permanent local copy independent of Cloudinary gallery cache
       const avatarDir = `${FileSystem.documentDirectory}saved_avatars/`;
       await FileSystem.makeDirectoryAsync(avatarDir, { intermediates: true }).catch(() => {});
       const permanentLocalUri = `${avatarDir}avatar_${initialCharId ?? 'char'}_${targetSlot}_${Date.now()}.jpg`;
-      await FileSystem.copyAsync({ from: cropped.uri, to: permanentLocalUri });
+
+      let base64Data: string | undefined;
+
+      if (Platform.OS === 'android' && InpaintNativeBridge?.renderSquareCrop) {
+        await InpaintNativeBridge.renderSquareCrop(
+          localCropUri,
+          permanentLocalUri,
+          leftPx / CROP_BOX,
+          topPx / CROP_BOX,
+          dispW / CROP_BOX,
+          dispH / CROP_BOX,
+          768,
+          true,
+        );
+        base64Data = await FileSystem.readAsStringAsync(permanentLocalUri, {
+          encoding: FileSystem.EncodingType.Base64,
+        });
+      } else {
+        // Fallback when running outside updated Android native binary
+        const visLeft = dispW / 2 - pan.x - CROP_BOX / 2;
+        const visTop = dispH / 2 - pan.y - CROP_BOX / 2;
+        const originX = Math.max(0, Math.min(imgDims.width - 1, Math.round(visLeft / totalScale)));
+        const originY = Math.max(0, Math.min(imgDims.height - 1, Math.round(visTop / totalScale)));
+        const rawW = Math.max(1, Math.min(imgDims.width - originX, Math.round(CROP_BOX / totalScale)));
+        const rawH = Math.max(1, Math.min(imgDims.height - originY, Math.round(CROP_BOX / totalScale)));
+        const side = Math.max(1, Math.min(rawW, rawH));
+        const cropped = await ImageManipulator.manipulateAsync(
+          localCropUri,
+          [
+            { crop: { originX, originY, width: side, height: side } },
+            { resize: { width: 768, height: 768 } },
+          ],
+          { compress: 0.92, format: ImageManipulator.SaveFormat.JPEG, base64: true },
+        );
+        await FileSystem.copyAsync({ from: cropped.uri, to: permanentLocalUri });
+        base64Data = cropped.base64;
+      }
 
       // Upload as a brand-new independent asset in my-girls/avatars so deleting
       // the source photo from the Character/Style cloud folder never removes it.
       let finalUrl = permanentLocalUri;
-      if (cropped.base64) {
+      if (base64Data) {
         try {
-          const uploaded = await uploadToCloudinary(cropped.base64, 'image/jpeg', 'my-girls/avatars');
+          const uploaded = await uploadToCloudinary(base64Data, 'image/jpeg', 'my-girls/avatars');
           if (uploaded?.url) finalUrl = uploaded.url;
         } catch {
-          // Offline / upload fallback: keep permanent local copy
+          // Offline fallback: permanent local file URI
         }
       }
 
       setSavedResult({
         url: finalUrl,
         localUri: permanentLocalUri,
-        base64: cropped.base64,
+        base64: base64Data,
       });
     } catch (e: any) {
       Alert.alert('Save Error', `Crop save தோல்வி: ${String(e?.message ?? e).slice(0, 150)}`);
@@ -479,6 +640,16 @@ export default function CloudAvatarPickerModal({
       height: dispH,
     };
   }, [imgDims, zoom, pan]);
+
+  const showsMarginBackdrop = useMemo(() => {
+    if (!renderedPreviewStyle) return false;
+    return (
+      renderedPreviewStyle.left > 0.5 ||
+      renderedPreviewStyle.top > 0.5 ||
+      renderedPreviewStyle.left + renderedPreviewStyle.width < CROP_BOX - 0.5 ||
+      renderedPreviewStyle.top + renderedPreviewStyle.height < CROP_BOX - 0.5
+    );
+  }, [renderedPreviewStyle]);
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={handleBackStep}>
@@ -662,11 +833,22 @@ export default function CloudAvatarPickerModal({
             ) : (
               <>
                 <Text style={s.cropHint}>
-                  விரலால் photo-வை நகர்த்தி & zoom செய்து வட்டத்துக்குள் முகம்/போஸ் சரியாக வையுங்கள்
+                  2 விரலால் pinch-zoom (0.4x–4x), 1 விரலால் நகர்த்து, Double-tap reset
                 </Text>
 
                 {/* Square crop viewport with circular profile guide */}
                 <View style={s.cropViewport} {...panResponder.panHandlers}>
+                  {localCropUri && showsMarginBackdrop && (
+                    <>
+                      <Image
+                        source={{ uri: localCropUri }}
+                        style={StyleSheet.absoluteFillObject}
+                        resizeMode="cover"
+                        blurRadius={18}
+                      />
+                      <View pointerEvents="none" style={s.blurScrim} />
+                    </>
+                  )}
                   {localCropUri && renderedPreviewStyle && (
                     <Image
                       source={{ uri: localCropUri }}
@@ -676,23 +858,30 @@ export default function CloudAvatarPickerModal({
                   )}
                   <View pointerEvents="none" style={s.cropCircleGuide} />
                   <View pointerEvents="none" style={s.cropCornerBox} />
+                  <TouchableOpacity
+                    style={s.zoomBadge}
+                    onPress={() => updateZoom(1.0)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={s.zoomBadgeTxt}>{zoom.toFixed(2).replace(/\.?0+$/, '')}x</Text>
+                  </TouchableOpacity>
                 </View>
 
-                {/* Zoom controls */}
+                {/* Zoom controls (0.4x to 4.0x) */}
                 <View style={s.zoomRow}>
-                  <TouchableOpacity style={s.zoomBtn} onPress={() => updateZoom(zoom - 0.25)}>
+                  <TouchableOpacity style={s.zoomBtn} onPress={() => updateZoom(zoom - 0.2)}>
                     <Ionicons name="remove" size={18} color="#4338CA" />
                   </TouchableOpacity>
-                  {[1, 1.4, 1.8, 2.4].map(preset => (
+                  {[0.5, 0.75, 1, 1.5, 2].map(preset => (
                     <TouchableOpacity
                       key={preset}
-                      style={[s.zoomPreset, Math.abs(zoom - preset) < 0.12 && s.zoomPresetActive]}
+                      style={[s.zoomPreset, Math.abs(zoom - preset) < 0.08 && s.zoomPresetActive]}
                       onPress={() => updateZoom(preset)}
                     >
                       <Text
                         style={[
                           s.zoomPresetTxt,
-                          Math.abs(zoom - preset) < 0.12 && s.zoomPresetTxtActive,
+                          Math.abs(zoom - preset) < 0.08 && s.zoomPresetTxtActive,
                         ]}
                       >
                         {preset}x
@@ -1023,6 +1212,10 @@ const s = StyleSheet.create({
     borderWidth: 2,
     borderColor: '#7C3AED',
   },
+  blurScrim: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(15, 23, 42, 0.28)',
+  },
   cropCircleGuide: {
     position: 'absolute',
     width: CROP_BOX - 12,
@@ -1037,16 +1230,32 @@ const s = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.3)',
   },
+  zoomBadge: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 12,
+    backgroundColor: 'rgba(15, 23, 42, 0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.3)',
+  },
+  zoomBadgeTxt: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
   zoomRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 5,
     marginTop: 14,
   },
   zoomBtn: {
-    width: 38,
-    height: 36,
-    borderRadius: 12,
+    width: 34,
+    height: 34,
+    borderRadius: 10,
     backgroundColor: '#EEF2FF',
     borderWidth: 1,
     borderColor: '#C7D2FE',
@@ -1054,9 +1263,9 @@ const s = StyleSheet.create({
     alignItems: 'center',
   },
   zoomPreset: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 12,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 10,
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
     borderColor: '#DDD6FE',
@@ -1066,7 +1275,7 @@ const s = StyleSheet.create({
     borderColor: '#7C3AED',
   },
   zoomPresetTxt: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '700',
     color: '#4C1D95',
   },
