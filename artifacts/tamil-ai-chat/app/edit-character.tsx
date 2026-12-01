@@ -18,6 +18,7 @@ import { RichEditor } from 'react-native-pell-rich-editor';
 import { uploadToCloudinary, getCloudinaryMeta, setCloudinaryMeta, analyzeAvatarProfile } from '../services/api';
 import { requestPhotoVideoPermissionsAsync } from '../services/media-permissions';
 import { projectTwoTheme as theme } from '../constants/project-two-theme';
+import CloudAvatarPickerModal, { type SavedCloudAvatarResult } from '../components/CloudAvatarPickerModal';
 
 const DEFAULT_IMAGE_VIDEO_PROMPT = `Chat txt இல் upload செய்யப்படும் photo/video-வில் இருக்கும்/நடப்பதை,உண்மையில் தெரியும் விஷயங்களை வெளிப்படையாக opena pesalam adult contact ellame, image மற்றும் video வில் நடப்பதை நீ/உனக்கு நடப்பதாக நினைத்து பேச வேண்டும்.
 படத்தை பார்த்து Character behaviour normal, prasana mode க்கு ஏற்ற மாதிரி casual Tamil-ல் comment பண்ணு
@@ -185,6 +186,7 @@ export default function EditCharacterScreen() {
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [analyzingFields, setAnalyzingFields] = useState(false);
   const [showCloudUrl, setShowCloudUrl] = useState(false);
+  const [cloudPickerTarget, setCloudPickerTarget] = useState<'main' | 'normal' | 'presana' | null>(null);
   const [cloudUrlInput, setCloudUrlInput] = useState('');
   const [normalMode, setNormalMode] = useState(false);
   const [presanaBehaviour, setPresanaBehaviour] = useState('');
@@ -573,6 +575,36 @@ export default function EditCharacterScreen() {
     setShowCloudUrl(false);
   };
 
+  const persistPickedAvatar = async (slot: 'main' | 'normal' | 'presana', uri: string) => {
+    if (!persona) return;
+    try {
+      const key = `persona_edit_${persona.id}`;
+      const existingRaw = await AsyncStorage.getItem(key).catch(() => null);
+      const existing = existingRaw ? JSON.parse(existingRaw) : {};
+      const field =
+        slot === 'main' ? 'avatarPhotoUri' : slot === 'normal' ? 'normalAvatarUri' : 'presanaAvatarUri';
+      const updated = { ...(existing && typeof existing === 'object' ? existing : {}), [field]: uri };
+      await AsyncStorage.setItem(key, JSON.stringify(updated));
+      setCloudinaryMeta(key, updated).catch(() => {});
+    } catch {}
+  };
+
+  const handleApplyCloudPicker = async (res: SavedCloudAvatarResult) => {
+    const target = cloudPickerTarget;
+    setCloudPickerTarget(null);
+    if (!target) return;
+    if (target === 'main') setAvatarPhotoUri(res.url);
+    else if (target === 'normal') setNormalAvatarUri(res.url);
+    else setPresanaAvatarUri(res.url);
+
+    await persistPickedAvatar(target, res.url);
+
+    if (res.base64 && (target === 'main' || target === 'presana')) {
+      setAnalyzingFields(true);
+      await analyzeAndFillFields(res.base64, res.url).finally(() => setAnalyzingFields(false));
+    }
+  };
+
   const applyModeCloudUrl = () => {
     const url = modeCloudInput.trim();
     if (!url) { Alert.alert('URL Enter பண்ணுங்க'); return; }
@@ -687,10 +719,10 @@ export default function EditCharacterScreen() {
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.actionPillBtn, styles.cloudPillBtn]}
-              onPress={() => { setCloudUrlInput(avatarPhotoUri ?? ''); setShowCloudUrl(true); }}
+              onPress={() => setCloudPickerTarget('main')}
             >
               <Ionicons name="cloud" size={16} color="#0284C7" />
-              <Text style={styles.cloudPillTxt}>Cloud URL</Text>
+              <Text style={styles.cloudPillTxt}>Cloud</Text>
             </TouchableOpacity>
             {avatarPhotoUri && (
               <TouchableOpacity
@@ -721,10 +753,10 @@ export default function EditCharacterScreen() {
               />
               <View style={styles.cloudBtns}>
                 <TouchableOpacity style={styles.cloudCancel} onPress={() => setShowCloudUrl(false)}>
-                  <Text style={{ color: theme.secondaryText, fontWeight: '600' }}>Cancel</Text>
+                  <Text style={{ color: '#334155', fontWeight: '700' }}>Cancel</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={styles.cloudApply} onPress={applyCloudUrl}>
-                  <Text style={{ color: theme.background, fontWeight: '700' }}>Apply</Text>
+                  <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Apply</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -749,16 +781,39 @@ export default function EditCharacterScreen() {
               />
               <View style={styles.cloudBtns}>
                 <TouchableOpacity style={styles.cloudCancel} onPress={() => setShowModeCloud(null)}>
-                  <Text style={{ color: theme.secondaryText, fontWeight: '600' }}>Cancel</Text>
+                  <Text style={{ color: '#334155', fontWeight: '700' }}>Cancel</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={styles.cloudApply} onPress={applyModeCloudUrl}>
-                  <Text style={{ color: theme.background, fontWeight: '700' }}>Apply</Text>
+                  <Text style={{ color: '#FFFFFF', fontWeight: '700' }}>Apply</Text>
                 </TouchableOpacity>
               </View>
             </View>
           </View>
         </Modal>
 
+        <CloudAvatarPickerModal
+          visible={cloudPickerTarget !== null}
+          title={
+            cloudPickerTarget === 'presana'
+              ? '😈 Presana Cloud Photo'
+              : cloudPickerTarget === 'normal'
+              ? '😇 Normal Cloud Photo'
+              : '☁️ Character Cloud Photo'
+          }
+          initialCharId={persona.id}
+          targetSlot={cloudPickerTarget ?? 'main'}
+          onClose={() => setCloudPickerTarget(null)}
+          onApply={handleApplyCloudPicker}
+          onFallbackPasteUrl={(slot) => {
+            if (slot === 'main') {
+              setCloudUrlInput(avatarPhotoUri ?? '');
+              setShowCloudUrl(true);
+            } else if (slot === 'presana' || slot === 'normal') {
+              setModeCloudInput(slot === 'presana' ? (presanaAvatarUri ?? '') : (normalAvatarUri ?? ''));
+              setShowModeCloud(slot);
+            }
+          }}
+        />
         <SectionCard sectionKey="basicDetails" icon="👤" title="Character Basic Details" subtitle="அடிப்படை விவரங்கள்" openSections={openSections} onToggle={toggleSection}>
           <View style={styles.inputFieldBox}>
             <View style={styles.inputFieldHeader}>
@@ -1443,10 +1498,10 @@ export default function EditCharacterScreen() {
               </TouchableOpacity>
             )}
             <TouchableOpacity
-              style={{ marginTop: 8, paddingVertical: 5, paddingHorizontal: 10, backgroundColor: theme.surfaceRaised, borderWidth: 1, borderColor: 'rgba(216, 180, 254, 0.7)', borderRadius: 12 }}
-              onPress={() => { setModeCloudInput(''); setShowModeCloud('presana'); }}
+              style={{ marginTop: 8, paddingVertical: 5, paddingHorizontal: 12, backgroundColor: theme.surfaceRaised, borderWidth: 1, borderColor: 'rgba(216, 180, 254, 0.7)', borderRadius: 12 }}
+              onPress={() => setCloudPickerTarget('presana')}
             >
-              <Text style={{ color: '#C084FC', fontSize: 11, fontWeight: '600' }}>☁️ Cloud URL</Text>
+              <Text style={{ color: '#C084FC', fontSize: 11, fontWeight: '700' }}>☁️ Cloud</Text>
             </TouchableOpacity>
           </View>
           <View style={styles.divider} />
