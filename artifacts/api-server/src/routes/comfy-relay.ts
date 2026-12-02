@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 
 interface RelayEntry {
   status: string;
+  runId: string | null;
   url: string | null;
   gpu: string | null;
   error: string | null;
@@ -38,8 +39,10 @@ router.post("/comfy-relay/:channel", (req, res) => {
   const body = (req.body && typeof req.body === "object") ? req.body : {};
   const rawUrl = typeof body.url === "string" ? body.url.trim().replace(/\/+$/, "") : "";
   const safeUrl = /^https:\/\/[a-zA-Z0-9.-]+\.[a-z]{2,}$/i.test(rawUrl) ? rawUrl : null;
+  const rawRunId = typeof body.runId === "string" ? body.runId.trim().slice(0, 64) : "";
   const entry: RelayEntry = {
     status: typeof body.status === "string" ? body.status.slice(0, 64) : "unknown",
+    runId: rawRunId || null,
     url: safeUrl,
     gpu: typeof body.gpu === "string" ? body.gpu.slice(0, 120) : null,
     error: typeof body.error === "string" ? body.error.slice(0, 400) : null,
