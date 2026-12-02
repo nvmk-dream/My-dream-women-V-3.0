@@ -16,6 +16,7 @@ import googleDriveRouter from "./google-drive";
 import storySaveRouter from "./story-save";
 import photoStylesRouter from "./photo-styles";
 import characterUrlsRouter from "./character-urls";
+import comfyRelayRouter from "./comfy-relay";
 
 const router: IRouter = Router();
 
@@ -35,6 +36,7 @@ router.use(googleDriveRouter);
 router.use(storySaveRouter);
 router.use(photoStylesRouter);
 router.use(characterUrlsRouter);
+router.use(comfyRelayRouter);
 
 import fs from "fs";
 
