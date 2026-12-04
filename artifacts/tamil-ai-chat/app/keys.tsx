@@ -11,8 +11,8 @@ const DEVICE_KEY_STORAGE = 'device_key';
 const KEYS_STORAGE = 'api_keys_store';
 const KEYS_ENABLED_STORAGE = 'api_keys_enabled_v1';
 const GEMINI_ROTATION_IDX = 'gemini_key_rotation_idx';
-const GEMINI_SLOT_COUNT = 13;
-const MULTIMEDIA_GEMINI_COUNT = 5;
+const GEMINI_SLOT_COUNT = 32;
+const MULTIMEDIA_GEMINI_COUNT = 7;
 
 type KeyStatus = 'idle' | 'checking' | 'ok' | 'error';
 
@@ -396,7 +396,7 @@ export default function KeysScreen() {
       const parsed = saved ? JSON.parse(saved) : {};
       parsed[id] = value;
       await AsyncStorage.setItem(KEYS_STORAGE, JSON.stringify(parsed));
-      if (id === 'hf') await AsyncStorage.setItem('hf_api_key', value);
+      if (id === 'hf') { parsed['huggingface'] = value; await AsyncStorage.setItem(KEYS_STORAGE, JSON.stringify(parsed)); await AsyncStorage.setItem('hf_api_key', value); }
       if (value.trim()) {
         setKeys(prev => prev.map(k => k.id === id ? { ...k, status: 'checking' } : k));
         const status = await testKey(id, value);
@@ -467,7 +467,10 @@ export default function KeysScreen() {
       };
 
       maybeSet('github', cfg.githubToken);
-      maybeSet('hf', cfg.hfToken);
+      if (cfg.hfToken) {
+        maybeSet('hf', cfg.hfToken);
+        maybeSet('huggingface', cfg.hfToken);
+      }
       maybeSet('openrouter', cfg.openrouterKey);
       maybeSet('groq', cfg.groqKey);
       if (cfg.cloudinary?.cloudName) maybeSet('cloudinary', cfg.cloudinary.cloudName);
@@ -477,11 +480,11 @@ export default function KeysScreen() {
         cfg.geminiKeys.forEach((val: string, i: number) => {
           maybeSet(`gemini_${i + 1}`, val);
         });
-        // Fill multimedia_gemini_1..5 from Render Multimedia group (GEMINI_API_KEY_1-5)
-        for (let i = 0; i < 5 && i < cfg.geminiKeys.length; i++) {
-          const val = cfg.geminiKeys[i];
-          if (val) { parsed[`multimedia_gemini_${i + 1}`] = val; enabledMap[`multimedia_gemini_${i + 1}`] = true; changed = true; }
-        }
+      }
+      if (Array.isArray(cfg.multimediaGeminiKeys)) {
+        cfg.multimediaGeminiKeys.forEach((val: string, i: number) => {
+          maybeSet(`multimedia_gemini_${i + 1}`, val);
+        });
       }
 
       if (changed) {
@@ -569,7 +572,7 @@ export default function KeysScreen() {
               <Text style={s.sectionHeaderIcon}>🤖</Text>
               <View>
                 <Text style={s.sectionHeaderTitle}>Chat Gemini Keys</Text>
-                <Text style={s.sectionHeaderSub}>Key 1–13 · Round-robin rotation</Text>
+                <Text style={s.sectionHeaderSub}>Key 1–32 · Round-robin rotation (For Chat)</Text>
               </View>
             </View>
             <View style={s.sectionHeaderRight}>
@@ -651,7 +654,7 @@ export default function KeysScreen() {
               <Text style={s.sectionHeaderIcon}>🎬</Text>
               <View>
                 <Text style={s.multimediaSectionTitle}>MULTIMEDIA</Text>
-                <Text style={s.sectionHeaderSub}>Image · Video · Document — Key 1–5</Text>
+                <Text style={s.sectionHeaderSub}>Story · Image · Video · Document — Key 1–7</Text>
               </View>
             </View>
             <View style={s.sectionHeaderRight}>

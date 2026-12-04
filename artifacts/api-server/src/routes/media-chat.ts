@@ -17,22 +17,30 @@ function cfgCloudinary() {
   return cloudinary;
 }
 
-// ── Gemini key rotation — GEMINI_API_KEY_1..5 only (Gemini_key_* is text-chat) ──
-const GEMINI_KEY_NAMES: string[] = [
-  "GEMINI_API_KEY",
-  "AI_INTEGRATIONS_GEMINI_API_KEY",
-  "GEMINI_API_KEY_CLOUDNARY",
-  ...Array.from({ length: 5 }, (_, i) => `GEMINI_API_KEY_${i + 1}`),
-];
+let mediaChatCursor = 0;
 
 function getGeminiKeys(): string[] {
-  return [
+  const dedicatedNames = [
+    ...Array.from({ length: 20 }, (_, i) => `MULTIMEDIA_GEMINI_KEY_${i + 1}`),
+    "GEMINI_API_KEY_CLOUDNARY",
+  ];
+  const dedicated = [
     ...new Set(
-      GEMINI_KEY_NAMES
+      dedicatedNames
         .map((k) => process.env[k]?.trim() ?? "")
-        .filter((k) => k.length > 10 && (k.startsWith("AIza") || k.startsWith("AQ")))
+        .filter((k) => k.length > 10 && (k.startsWith("AIza") || k.startsWith("AQ"))),
     ),
   ];
+  const pool = dedicated.length > 0 ? dedicated : [
+    ...new Set(
+      ["GEMINI_API_KEY", "AI_INTEGRATIONS_GEMINI_API_KEY", ...Array.from({ length: 7 }, (_, i) => `GEMINI_API_KEY_${i + 1}`)]
+        .map((k) => process.env[k]?.trim() ?? "")
+        .filter((k) => k.length > 10 && (k.startsWith("AIza") || k.startsWith("AQ"))),
+    ),
+  ];
+  if (pool.length <= 1) return pool;
+  const start = mediaChatCursor++ % pool.length;
+  return [...pool.slice(start), ...pool.slice(0, start)];
 }
 
 // ── OpenRouter key (OPEN_ROTTER_API_KEY — exact name from Render "Multimedia" group) ──
@@ -53,7 +61,7 @@ function isSkippableGeminiErr(err: any): boolean {
     status === 429 || msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("quota") ||
     status === 403 || msg.includes("403") || msg.includes("PERMISSION_DENIED")  ||
     msg.includes("API_KEY_SERVICE_BLOCKED") || msg.includes("blocked")           ||
-    status === 400 || msg.includes("API_KEY_INVALID")                            ||
+    status === 400 || msg.includes("API_KEY_INVALID") || status === 404 || msg.includes("no longer available") ||
     status === 503 || msg.includes("SERVICE_UNAVAILABLE")                        ||
     // Gemini safety block — hand off to Qwen which has fewer restrictions
     msg.includes("SAFETY") || msg.includes("safety") ||
@@ -144,7 +152,7 @@ async function generateImageWithGemini(
     try {
       const ai   = new GoogleGenAI({ apiKey });
       const resp = await ai.models.generateContent({
-        model:    "gemini-2.5-flash",
+        model:    "gemini-3.5-flash",
         contents: [{ role: "user", parts: [{ inlineData: { data: b64, mimeType } }, { text: userText }] }],
         config:   { systemInstruction, safetySettings: LAX_SAFETY as any },
       });
@@ -191,7 +199,7 @@ async function generateVideoWithGemini(
       if (!fileUri) throw new Error("Gemini File API: ACTIVE state timeout");
 
       const resp = await ai.models.generateContent({
-        model:    "gemini-2.5-flash",
+        model:    "gemini-3.5-flash",
         contents: [{ role: "user", parts: [{ fileData: { fileUri, mimeType } }, { text: userText }] }],
         config:   { systemInstruction, safetySettings: LAX_SAFETY as any },
       });

@@ -4,27 +4,42 @@ import mammoth from "mammoth";
 
 const router = Router();
 
-// Gemini key env var names we check
-const GEMINI_ENV_NAMES = [
+// Dedicated Multimedia Gemini keys (Render env group "Multimedia(video, Image, document)")
+const MULTIMEDIA_ENV_NAMES = Array.from({ length: 20 }, (_, i) => `MULTIMEDIA_GEMINI_KEY_${i + 1}`);
+const FALLBACK_GEMINI_ENV_NAMES = [
   "GEMINI_API_KEY",
   "AI_INTEGRATIONS_GEMINI_API_KEY",
-  // Multimedia-specific keys (Render env group "Multimedia(video, Image, document)")
-  ...Array.from({ length: 5 }, (_, i) => `MULTIMEDIA_GEMINI_KEY_${i + 1}`),
-  ...Array.from({ length: 12 }, (_, i) => [
+  ...Array.from({ length: 7 }, (_, i) => [
     `GEMINI_API_KEY_${i + 1}`,
     `Gemini_key_${i + 1}`,
     `GEMINI_KEY_${i + 1}`,
   ]).flat(),
 ];
+const GEMINI_ENV_NAMES = [...MULTIMEDIA_ENV_NAMES, ...FALLBACK_GEMINI_ENV_NAMES];
 
 // Groq key env var names we check
 const GROQ_ENV_NAMES = ["Groq_key", "groq_key", "GROQ_KEY", "GROQ_API_KEY"];
 
+let analyzeFileKeyCursor = 0;
+
 function getServerGeminiKeys(): string[] {
-  const candidates = GEMINI_ENV_NAMES.map(n => process.env[n]?.trim() ?? "");
-  return [...new Set(
-    candidates.filter(k => k.length > 10 && (k.startsWith("AIza") || k.startsWith("AQ")))
-  )];
+  const dedicated = MULTIMEDIA_ENV_NAMES
+    .map(n => process.env[n]?.trim() ?? "")
+    .filter(k => k.length > 10 && (k.startsWith("AIza") || k.startsWith("AQ")));
+  const uniqueDedicated = [...new Set(dedicated)];
+  if (uniqueDedicated.length > 0) {
+    const start = analyzeFileKeyCursor++ % uniqueDedicated.length;
+    return [...uniqueDedicated.slice(start), ...uniqueDedicated.slice(0, start)];
+  }
+  const fallback = FALLBACK_GEMINI_ENV_NAMES
+    .map(n => process.env[n]?.trim() ?? "")
+    .filter(k => k.length > 10 && (k.startsWith("AIza") || k.startsWith("AQ")));
+  const uniqueFallback = [...new Set(fallback)];
+  if (uniqueFallback.length > 1) {
+    const start = analyzeFileKeyCursor++ % uniqueFallback.length;
+    return [...uniqueFallback.slice(start), ...uniqueFallback.slice(0, start)];
+  }
+  return uniqueFallback;
 }
 
 // Returns human-readable issues found in Render environment vars
@@ -103,7 +118,7 @@ const laxSafety = [
 ] as any;
 
 // Models in priority order — 2.5-flash first (separate quota), then fallbacks
-const GEMINI_VISION_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"];
+const GEMINI_VISION_MODELS = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"];
 
 async function tryGeminiKeys(
   contents: any,
@@ -145,7 +160,7 @@ async function tryGeminiKeys(
         console.error(`[analyze-file][${logLabel}] model=${model} key=...${key.slice(-6)} failed: ${msg}`);
         errors.push(`${model} ...${key.slice(-6)}: ${msg}`);
         // If safety block — try next model; if auth error — try next key
-        if (msg.includes("API_KEY") || msg.includes("auth") || msg.includes("credential")) break;
+        if (msg.includes("API_KEY") || msg.includes("auth") || msg.includes("credential") || msg.includes("403") || msg.includes("401") || msg.includes("429") || msg.includes("quota")) break;
         continue;
       }
     }
@@ -530,7 +545,7 @@ router.post("/analyze-file", async (req, res) => {
       // timeout path and works consistently for both trimmed and pre-trimmed
       // videos.
       if (allGeminiKeys.length > 0) {
-        const fileApiKeys = allGeminiKeys.slice(0, 3);
+        const fileApiKeys = allGeminiKeys;
         for (const apiKey of fileApiKeys) {
           try {
             console.log(`[analyze-file][video] File API key=...${apiKey.slice(-6)} size=${videoSizeMB.toFixed(1)}MB`);
@@ -548,7 +563,7 @@ router.post("/analyze-file", async (req, res) => {
             const { uri: fileUri } = await waitForActive(fai, uploadRes.name, 90000, 3000);
             console.log(`[analyze-file][video] File API ACTIVE uri=${fileUri.slice(0, 60)}`);
             const fResp = await fai.models.generateContent({
-              model: "gemini-2.5-flash",
+              model: "gemini-3.5-flash",
               contents: [{
                 role: "user",
                 parts: [
@@ -571,7 +586,7 @@ router.post("/analyze-file", async (req, res) => {
             console.log(`[analyze-file][video] File API failed key=...${apiKey.slice(-6)}: ${msg.slice(0, 80)}`);
             videoErrors.push(`FileAPI ...${apiKey.slice(-6)}: ${msg.slice(0, 100)}`);
             if (msg.includes("API_KEY") || msg.includes("401") || msg.includes("403") ||
-                msg.includes("PERMISSION_DENIED")) break;
+                msg.includes("PERMISSION_DENIED") || msg.includes("429") || msg.includes("quota")) continue;
           }
         }
       }
@@ -585,7 +600,7 @@ router.post("/analyze-file", async (req, res) => {
           const ai = new GoogleGenAI({ apiKey: inlineKey, httpOptions: { timeout: 14000 } } as any);
           console.log(`[analyze-file][video] inline fallback key=...${inlineKey.slice(-6)}`);
           const resp = await ai.models.generateContent({
-            model: "gemini-2.5-flash",
+            model: "gemini-3.5-flash",
             contents: [{
               role: "user",
               parts: [

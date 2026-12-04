@@ -1,6 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 
-const ATTEMPT_TIMEOUT_MS = 25_000;
+const ATTEMPT_TIMEOUT_MS = 18_000;
+const DEFAULT_DEADLINE_MS = 85_000;
 
 export type ServerAiMessage = {
   role: string;
@@ -17,6 +18,7 @@ export type ServerAiRequest = {
   messages: ServerAiMessage[];
   systemPrompt?: string;
   clientApiKey?: string;
+  clientApiKeys?: string[];
   mode?: string;
   log?: ServerAiLog;
   deadline?: number;
@@ -42,24 +44,73 @@ export class ServerAiProviderError extends Error {
   }
 }
 
+// Round-robin rotation cursors (kept separate for For-Chat vs Multimedia pools)
+let chatRotationCursor = 0;
+let multimediaRotationCursor = 0;
+
+function rotatePool(keys: string[], isMultimedia: boolean): string[] {
+  if (keys.length <= 1) return keys;
+  const start = isMultimedia
+    ? (multimediaRotationCursor++ % keys.length)
+    : (chatRotationCursor++ % keys.length);
+  return [...keys.slice(start), ...keys.slice(0, start)];
+}
+
+// (For chat) pool — strictly used for Chat Bot (normal / presana / whatsapp / translate)
 function getServerKeys(): string[] {
-  const candidates: (string | undefined)[] = [
-    process.env["AI_INTEGRATIONS_GEMINI_API_KEY"],
-    process.env["GEMINI_API_KEY"],
-  ];
-  for (let i = 1; i <= 20; i++) {
+  const candidates: (string | undefined)[] = [];
+  for (let i = 1; i <= 50; i++) {
     candidates.push(process.env[`GEMINI_API_KEY_${i}`]);
   }
-  const keys = candidates.filter((key): key is string => typeof key === "string" && key.trim().length > 0);
+  candidates.push(
+    process.env["GEMINI_API_KEY"],
+    process.env["AI_INTEGRATIONS_GEMINI_API_KEY"],
+  );
+  const keys = candidates.filter((key): key is string => typeof key === "string" && key.trim().length > 10);
   return Array.from(new Set(keys.map((key) => key.trim())));
+}
+
+// (Multimedia) pool — strictly used for Story Mode & Multimedia routes
+export function getMultimediaKeys(): string[] {
+  const dedicated: (string | undefined)[] = [];
+  for (let i = 1; i <= 20; i++) {
+    dedicated.push(process.env[`MULTIMEDIA_GEMINI_KEY_${i}`]);
+  }
+  dedicated.push(process.env["GEMINI_API_KEY_CLOUDNARY"]);
+  const dedicatedUnique = Array.from(
+    new Set(
+      dedicated
+        .filter((k): k is string => typeof k === "string" && k.trim().length > 10)
+        .map((k) => k.trim()),
+    ),
+  );
+  if (dedicatedUnique.length > 0) return dedicatedUnique;
+
+  // Fallback only if MULTIMEDIA_GEMINI_KEY_* are not configured
+  const fallback: (string | undefined)[] = [
+    process.env["GEMINI_API_KEY"],
+    process.env["AI_INTEGRATIONS_GEMINI_API_KEY"],
+  ];
+  for (let i = 1; i <= 7; i++) {
+    fallback.push(process.env[`GEMINI_API_KEY_${i}`]);
+  }
+  return Array.from(
+    new Set(
+      fallback
+        .filter((k): k is string => typeof k === "string" && k.trim().length > 10)
+        .map((k) => k.trim()),
+    ),
+  );
 }
 
 export function getOpenRouterKeys(): string[] {
   const candidates: (string | undefined)[] = [
-    process.env["AI_INTEGRATIONS_OPENROUTER_API_KEY"],
+    process.env["OPEN_ROTTER_API_KEY"],
+    process.env["OPEN_ROUTER_API_KEY"],
     process.env["OPENROUTER_API_KEY"],
     process.env["OPENROUTER_API_KEY_2"],
     process.env["OPENROUTER_API_KEY_3"],
+    process.env["AI_INTEGRATIONS_OPENROUTER_API_KEY"],
   ];
   const keys = candidates.filter((key): key is string => typeof key === "string" && key.trim().length > 0);
   return Array.from(new Set(keys.map((key) => key.trim())));
@@ -71,19 +122,6 @@ export function getOpenAIKeys(): string[] {
     process.env["OPENAI_API_KEY_2"],
     process.env["OPENAI_API_KEY_3"],
   ];
-  const keys = candidates.filter((key): key is string => typeof key === "string" && key.trim().length > 0);
-  return Array.from(new Set(keys.map((key) => key.trim())));
-}
-
-// Story/multimedia mode intentionally uses the same server key pool as /api/chat.
-export function getMultimediaKeys(): string[] {
-  const candidates: (string | undefined)[] = [
-    process.env["GEMINI_API_KEY"],
-    process.env["AI_INTEGRATIONS_GEMINI_API_KEY"],
-  ];
-  for (let i = 1; i <= 5; i++) {
-    candidates.push(process.env[`GEMINI_API_KEY_${i}`]);
-  }
   const keys = candidates.filter((key): key is string => typeof key === "string" && key.trim().length > 0);
   return Array.from(new Set(keys.map((key) => key.trim())));
 }
@@ -130,17 +168,15 @@ export async function tryOpenAICompatible(
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
-      "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
-      "HTTP-Referer": "https://my-dream-women-v2.onrender.com",
-      "X-Title": "My Dream Women Tamil AI Chat",
+      "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
     signal,
   });
   if (!response.ok) {
-    const text = await response.text();
-    const error: any = new Error(`${response.status} ${text.slice(0, 200)}`);
+    const text = await response.text().catch(() => "");
+    const error: any = new Error(`OpenAI-compatible ${response.status}: ${text.slice(0, 200)}`);
     error.status = response.status;
     throw error;
   }
@@ -150,7 +186,12 @@ export async function tryOpenAICompatible(
   return content;
 }
 
-export const MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"];
+export const MODELS = [
+  "gemini-3.5-flash",
+  "gemini-3.1-flash-lite",
+  "gemini-2.5-flash",
+  "gemini-2.0-flash",
+];
 
 export function isQuotaError(error: any): boolean {
   const message = String(error?.message ?? error ?? "").toLowerCase();
@@ -173,6 +214,7 @@ export function isKeyError(error: any): boolean {
     message.includes("api key not valid") ||
     message.includes("api_key_invalid") ||
     message.includes("permission_denied") ||
+    message.includes("permission denied") ||
     message.includes("unauthenticated") ||
     message.includes("invalid api key")
   );
@@ -194,22 +236,29 @@ export async function generateServerAiResponse(request: ServerAiRequest): Promis
     messages,
     systemPrompt,
     clientApiKey,
+    clientApiKeys,
     mode,
     log = {},
-    deadline,
   } = request;
-  const serverKeys = mode === "story" ? getMultimediaKeys() : getServerKeys();
-  const tryKeys: string[] = [];
-  if (clientApiKey?.trim()) tryKeys.push(clientApiKey.trim());
-  for (const key of serverKeys) {
-    if (!tryKeys.includes(key)) tryKeys.push(key);
-  }
+  const deadline = request.deadline ?? (Date.now() + DEFAULT_DEADLINE_MS);
+  const isStoryMode = mode === "story";
+  const rawServerKeys = isStoryMode ? getMultimediaKeys() : getServerKeys();
+  const rotatedServerKeys = rotatePool(rawServerKeys, isStoryMode);
 
-  // A client key calls Google directly. Without one, use the configured
-  // Replit AI proxy, exactly as the existing /api/chat path does.
-  const baseUrl = clientApiKey?.trim()
-    ? undefined
-    : process.env["AI_INTEGRATIONS_GEMINI_BASE_URL"];
+  const tryKeys: string[] = [];
+  const addUnique = (k?: string) => {
+    const trimmed = k?.trim();
+    if (trimmed && trimmed.length > 10 && !tryKeys.includes(trimmed)) {
+      tryKeys.push(trimmed);
+    }
+  };
+  addUnique(clientApiKey);
+  if (Array.isArray(clientApiKeys)) {
+    for (const k of clientApiKeys) addUnique(k);
+  }
+  for (const key of rotatedServerKeys) addUnique(key);
+
+  const proxyBaseUrl = process.env["AI_INTEGRATIONS_GEMINI_BASE_URL"];
   const contents = messages.map((message) => ({
     role: message.role === "assistant" ? "model" : "user",
     parts: [{ text: message.content }],
@@ -222,6 +271,10 @@ export async function generateServerAiResponse(request: ServerAiRequest): Promis
 
   for (let keyIndex = 0; keyIndex < tryKeys.length; keyIndex++) {
     const key = tryKeys[keyIndex];
+    const isClientProvided =
+      key === clientApiKey?.trim() ||
+      (Array.isArray(clientApiKeys) && clientApiKeys.some((ck) => ck?.trim() === key));
+    const baseUrl = isClientProvided ? undefined : proxyBaseUrl;
     const ai = new GoogleGenAI({
       apiKey: key,
       ...(baseUrl ? { httpOptions: { apiVersion: "", baseUrl } } : {}),
@@ -252,10 +305,10 @@ export async function generateServerAiResponse(request: ServerAiRequest): Promis
         const text = result.text?.trim() ?? "";
         if (!text) {
           lastError = new Error(`empty_response: ${blockReason ?? "unknown"}`);
-          log.warn?.({ keyIdx: keyIndex, model, blockReason }, "Empty response — trying next model/key");
+          log.warn?.({ keyIdx: keyIndex, model, blockReason, pool: isStoryMode ? "multimedia" : "for_chat" }, "Empty response — trying next model/key");
           continue;
         }
-        log.info?.({ keyIdx: keyIndex, model, blockReason }, "Chat success");
+        log.info?.({ keyIdx: keyIndex, model, blockReason, pool: isStoryMode ? "multimedia" : "for_chat" }, "Chat success");
         return text;
       } catch (error: any) {
         lastError = error;
@@ -263,12 +316,17 @@ export async function generateServerAiResponse(request: ServerAiRequest): Promis
         const keyBad = isKeyError(error);
         if (error?.code === "TIMEOUT" || error?.name === "AbortError") timedOut = true;
         log.warn?.(
-          { keyIdx: keyIndex, model, quota, keyBad, msg: error?.message?.slice(0, 200) },
+          { keyIdx: keyIndex, model, quota, keyBad, pool: isStoryMode ? "multimedia" : "for_chat", msg: error?.message?.slice(0, 200) },
           "Chat attempt failed",
         );
         if (quota) quotaErrorCount++;
-        if (keyBad) break;
+        if (keyBad || quota) break;
+        if (error?.code === "TIMEOUT" && Date.now() >= deadline) break;
       }
+    }
+    if (Date.now() >= deadline) {
+      timedOut = true;
+      break;
     }
   }
 
@@ -280,6 +338,10 @@ export async function generateServerAiResponse(request: ServerAiRequest): Promis
   ];
   for (const key of openRouterKeys) {
     for (const model of openRouterModels) {
+      if (Date.now() >= deadline) {
+        timedOut = true;
+        break;
+      }
       const controller = new AbortController();
       const attemptTimeout = remainingAttemptTime(deadline);
       const timer = setTimeout(() => controller.abort(), attemptTimeout);
@@ -310,6 +372,10 @@ export async function generateServerAiResponse(request: ServerAiRequest): Promis
 
   const openAIKeys = getOpenAIKeys();
   for (const key of openAIKeys) {
+    if (Date.now() >= deadline) {
+      timedOut = true;
+      break;
+    }
     const controller = new AbortController();
     const attemptTimeout = remainingAttemptTime(deadline);
     const timer = setTimeout(() => controller.abort(), attemptTimeout);

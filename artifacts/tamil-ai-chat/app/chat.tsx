@@ -1886,11 +1886,15 @@ export default function ChatScreen() {
       // Check if HuggingFace token is saved — use HF AI if available
       let hfToken: string | null = null;
       try {
-        const raw = await AsyncStorage.getItem('api_keys_store');
+        const [raw, legacyHf] = await Promise.all([
+          AsyncStorage.getItem('api_keys_store'),
+          AsyncStorage.getItem('hf_api_key'),
+        ]);
         if (raw) {
           const parsed = JSON.parse(raw) as Record<string, string>;
-          hfToken = parsed['huggingface'] || null;
+          hfToken = parsed['huggingface']?.trim() || parsed['hf']?.trim() || null;
         }
+        if (!hfToken && legacyHf?.trim()) hfToken = legacyHf.trim();
       } catch {}
 
       let result: { b64_json: string; mimeType: string };

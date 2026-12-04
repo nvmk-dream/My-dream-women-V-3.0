@@ -5,21 +5,26 @@ const router = Router();
 
 // ── Gemini key rotation — same server-side key group as media-chat.ts ────────
 // (stable Render env vars, not app-local AsyncStorage keys the user may not have set)
-const GEMINI_KEY_NAMES: string[] = [
-  "GEMINI_API_KEY",
-  "AI_INTEGRATIONS_GEMINI_API_KEY",
-  "GEMINI_API_KEY_CLOUDNARY",
-  ...Array.from({ length: 5 }, (_, i) => `GEMINI_API_KEY_${i + 1}`),
-];
+let avatarProfileCursor = 0;
 
 function getGeminiKeys(): string[] {
-  return [
+  const dedicated = [
     ...new Set(
-      GEMINI_KEY_NAMES
+      [...Array.from({ length: 20 }, (_, i) => `MULTIMEDIA_GEMINI_KEY_${i + 1}`), "GEMINI_API_KEY_CLOUDNARY"]
         .map((k) => process.env[k]?.trim() ?? "")
         .filter((k) => k.length > 10 && (k.startsWith("AIza") || k.startsWith("AQ"))),
     ),
   ];
+  const pool = dedicated.length > 0 ? dedicated : [
+    ...new Set(
+      ["GEMINI_API_KEY", "AI_INTEGRATIONS_GEMINI_API_KEY", ...Array.from({ length: 7 }, (_, i) => `GEMINI_API_KEY_${i + 1}`)]
+        .map((k) => process.env[k]?.trim() ?? "")
+        .filter((k) => k.length > 10 && (k.startsWith("AIza") || k.startsWith("AQ"))),
+    ),
+  ];
+  if (pool.length <= 1) return pool;
+  const start = avatarProfileCursor++ % pool.length;
+  return [...pool.slice(start), ...pool.slice(0, start)];
 }
 
 function getOpenRouterKey(): string | undefined {
@@ -38,7 +43,7 @@ function isSkippableGeminiErr(err: any): boolean {
     status === 429 || msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("quota") ||
     status === 403 || msg.includes("403") || msg.includes("PERMISSION_DENIED") ||
     msg.includes("API_KEY_SERVICE_BLOCKED") || msg.includes("blocked") ||
-    status === 400 || msg.includes("API_KEY_INVALID") ||
+    status === 400 || msg.includes("API_KEY_INVALID") || status === 404 || msg.includes("no longer available") ||
     status === 503 || msg.includes("SERVICE_UNAVAILABLE") ||
     msg.includes("SAFETY") || msg.includes("safety") ||
     msg.includes("finish_reason") || msg.includes("recitation")
@@ -103,7 +108,7 @@ async function generateWithGemini(base64: string, mimeType: string): Promise<str
     try {
       const ai = new GoogleGenAI({ apiKey });
       const resp = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
+        model: "gemini-3.5-flash",
         contents: [{ role: "user", parts: [{ inlineData: { data: base64, mimeType } }, { text: AVATAR_PROFILE_PROMPT }] }],
         config: { safetySettings: LAX_SAFETY as any },
       });

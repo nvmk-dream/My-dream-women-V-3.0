@@ -44,7 +44,35 @@ async function imageToBase64(image_url: string): Promise<{ b64: string; mime: st
   };
 }
 
-function detectErrorType(error: any): { should_retry: boolean; user_message: string } {
+let imageToPromptCursor = 0;
+
+function getMultimediaPromptKeys(): string[] {
+  const dedicated: string[] = [];
+  for (let i = 1; i <= 20; i++) {
+    const k = process.env[`MULTIMEDIA_GEMINI_KEY_${i}`]?.trim();
+    if (k && k.length > 10) dedicated.push(k);
+  }
+  const uniqueDedicated = [...new Set(dedicated)];
+  if (uniqueDedicated.length > 0) {
+    const start = imageToPromptCursor++ % uniqueDedicated.length;
+    return [...uniqueDedicated.slice(start), ...uniqueDedicated.slice(0, start)];
+  }
+  const fallback: string[] = [];
+  for (let i = 1; i <= 7; i++) {
+    const k = process.env[`GEMINI_API_KEY_${i}`]?.trim();
+    if (k && k.length > 10) fallback.push(k);
+  }
+  const baseKey = process.env["AI_INTEGRATIONS_GEMINI_API_KEY"]?.trim() || process.env["GEMINI_API_KEY"]?.trim();
+  if (baseKey && !fallback.includes(baseKey)) fallback.unshift(baseKey);
+  const uniqueFallback = [...new Set(fallback)];
+  if (uniqueFallback.length > 1) {
+    const start = imageToPromptCursor++ % uniqueFallback.length;
+    return [...uniqueFallback.slice(start), ...uniqueFallback.slice(0, start)];
+  }
+  return uniqueFallback;
+}
+
+function detectErrorType(error: any): { should_retry: boolean; key_dead?: boolean; user_message: string } {
   const msg = String(error?.message || error || "").toLowerCase();
   
   // Network errors
@@ -57,9 +85,9 @@ function detectErrorType(error: any): { should_retry: boolean; user_message: str
     return { should_retry: true, user_message: "⏱ Daily limit reached. Trying backup..." };
   }
   
-  // Auth errors (no retry)
-  if (msg.includes("401") || msg.includes("unauthorized") || msg.includes("invalid")) {
-    return { should_retry: false, user_message: "🔑 API key invalid. Check settings." };
+  // Auth/key errors -> skip to next key in pool
+  if (msg.includes("401") || msg.includes("403") || msg.includes("unauthorized") || msg.includes("permission") || msg.includes("api_key") || msg.includes("api key not valid")) {
+    return { should_retry: true, key_dead: true, user_message: "🔑 API key invalid. Trying next key..." };
   }
   
   // Model errors
@@ -85,70 +113,61 @@ router.post("/image-to-prompt", async (req, res) => {
       ? { b64: directB64, mime: directMime || "image/jpeg" }
       : await imageToBase64(image_url!);
 
-    // Try Gemini first (highest quality)
+    // Try Multimedia Gemini pool first (client header if provided + rotated server Multimedia keys)
     const geminiKeyFromHeader = (req.headers['x-gemini-key'] as string)?.trim();
-    // Multimedia key pool — GEMINI_API_KEY_1..5 with rotation
-    const multimediaKeys: string[] = [];
-    for (let i = 1; i <= 5; i++) {
-      const k = process.env[`GEMINI_API_KEY_${i}`]?.trim();
-      if (k) multimediaKeys.push(k);
-    }
-    // Also include integration key and base key
-    const baseKey = process.env["AI_INTEGRATIONS_GEMINI_API_KEY"]?.trim() || process.env["GEMINI_API_KEY"]?.trim();
-    if (baseKey && !multimediaKeys.includes(baseKey)) multimediaKeys.unshift(baseKey);
-    const geminiKey = geminiKeyFromHeader || multimediaKeys[0] || null;
-    const geminiKeys = geminiKeyFromHeader ? [geminiKeyFromHeader] : multimediaKeys;
-    const geminiBase = geminiKeyFromHeader ? undefined : process.env["AI_INTEGRATIONS_GEMINI_BASE_URL"];
+    const multimediaKeys = getMultimediaPromptKeys();
+    const geminiKeys = [...new Set([
+      ...(geminiKeyFromHeader && geminiKeyFromHeader.length > 10 ? [geminiKeyFromHeader] : []),
+      ...multimediaKeys,
+    ])];
+    const geminiKey = geminiKeys[0] || null;
+    const proxyBase = process.env["AI_INTEGRATIONS_GEMINI_BASE_URL"];
 
     if (geminiKeys.length > 0) {
-      for (const currentGeminiKey of geminiKeys) { try {
-        const ai = new GoogleGenAI({
-          apiKey: currentGeminiKey,
-          ...(geminiBase ? { httpOptions: { apiVersion: "", baseUrl: geminiBase } } : {}),
-        });
-        
-        for (const model of ["gemini-2.0-flash", "gemini-1.5-flash"]) {
-          try {
-            if (Date.now() - startTime > maxTimeMs) {
-              throw new Error("Timeout after 10 minutes");
-            }
-            
-            const result = await ai.models.generateContent({
-              model,
-              contents: [{
-                parts: [
-                  { inlineData: { mimeType: mime, data: b64 } },
-                  { text: SYSTEM },
-                ],
-              }],
-              config: { maxOutputTokens: 1024, safetySettings: LAX_SAFETY as any },
-            });
-            const prompt = result.text?.trim();
-            if (prompt) {
-              req.log.info({ model }, "image-to-prompt success via Gemini");
-            res.json({ prompt });
-            return;
-            }
-          } catch (e: any) {
-            const errorInfo = detectErrorType(e);
-            req.log.warn({ model, err: e?.message?.slice(0, 100) }, "Gemini model failed");
-            
-            if (!errorInfo.should_retry) {
-              throw e;
+      for (const currentGeminiKey of geminiKeys) {
+        const useBase = currentGeminiKey !== geminiKeyFromHeader ? proxyBase : undefined;
+        try {
+          const ai = new GoogleGenAI({
+            apiKey: currentGeminiKey,
+            ...(useBase ? { httpOptions: { apiVersion: "", baseUrl: useBase } } : {}),
+          });
+
+          for (const model of ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"]) {
+            try {
+              if (Date.now() - startTime > maxTimeMs) {
+                throw new Error("Timeout after 10 minutes");
+              }
+
+              const result = await ai.models.generateContent({
+                model,
+                contents: [{
+                  parts: [
+                    { inlineData: { mimeType: mime, data: b64 } },
+                    { text: SYSTEM },
+                  ],
+                }],
+                config: { maxOutputTokens: 1024, safetySettings: LAX_SAFETY as any },
+              });
+              const prompt = result.text?.trim();
+              if (prompt) {
+                req.log.info({ model, keyTail: currentGeminiKey.slice(-6) }, "image-to-prompt success via Multimedia Gemini");
+                res.json({ prompt });
+                return;
+              }
+            } catch (e: any) {
+              const errorInfo = detectErrorType(e);
+              const msgLower = String(e?.message || "").toLowerCase();
+              req.log.warn({ model, keyTail: currentGeminiKey.slice(-6), err: e?.message?.slice(0, 120) }, "Gemini model failed");
+              if (errorInfo.key_dead || msgLower.includes("429") || msgLower.includes("quota")) {
+                break; // skip to next key immediately
+              }
             }
           }
+        } catch (e: any) {
+          req.log.warn({ keyTail: currentGeminiKey.slice(-6), err: e?.message?.slice(0, 120) }, "Gemini key skipped");
         }
-      } catch (e: any) {
-        const errorInfo = detectErrorType(e);
-        if (!errorInfo.should_retry) {
-          req.log.error({ err: e?.message?.slice(0, 100) }, "Gemini auth failed");
-          res.status(500).json({ error: errorInfo.user_message });
-          return;
-        }
-        req.log.warn({ err: e?.message?.slice(0, 100) }, "Gemini init failed");
       }
     }
-    } // close: if (geminiKeys.length > 0)
 
     // Fallback to OpenRouter (cheaper, good quality)
     const orKeyFromHeader = (req.headers['x-openrouter-key'] as string)?.trim();

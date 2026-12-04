@@ -18,6 +18,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import * as Notifications from "expo-notifications";
 import { requestPhotoVideoPermissionsAsync } from "@/services/media-permissions";
+import { syncAppConfigDefaults } from "@/services/api";
 
 SplashScreen.preventAutoHideAsync();
 
@@ -124,6 +125,10 @@ export default function RootLayout() {
   // ── Crash log state ──────────────────────────────────────────
   const [crashLog, setCrashLog] = useState<string | null>(null);
   const [crashChecked, setCrashChecked] = useState(false);
+
+  useEffect(() => {
+    syncAppConfigDefaults().catch(() => {});
+  }, []);
 
   useEffect(() => {
     AsyncStorage.getItem(CRASH_KEY).then(log => {

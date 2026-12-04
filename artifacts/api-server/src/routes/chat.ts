@@ -10,10 +10,11 @@ const router = Router();
 
 router.post("/chat", async (req, res) => {
   try {
-    const { messages, systemPrompt, apiKey: clientApiKey, mode } = req.body as {
+    const { messages, systemPrompt, apiKey: clientApiKey, clientApiKeys, mode } = req.body as {
       messages: { role: string; content: string }[];
       systemPrompt?: string;
       apiKey?: string;
+      clientApiKeys?: string[];
       mode?: string;
     };
 
@@ -26,6 +27,7 @@ router.post("/chat", async (req, res) => {
       messages,
       systemPrompt,
       clientApiKey,
+      clientApiKeys,
       mode,
       log: req.log,
     });
