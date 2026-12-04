@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   repository_dispatch:
-    types: [inpaint-updated, facefusion-updated]
+    types: [inpaint-updated, facefusion-updated, cloud-dream-updated]
   workflow_dispatch:
     inputs:
       deploy_render:
@@ -135,6 +135,13 @@ jobs:
           chmod +x artifacts/tamil-ai-chat/scripts/sync-inpaint-native.sh
           bash artifacts/tamil-ai-chat/scripts/sync-inpaint-native.sh
 
+      - name: Sync Cloud Dream Studio native plugin from cloud-dream-studio
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          chmod +x artifacts/tamil-ai-chat/scripts/sync-cloud-dream-native.sh
+          bash artifacts/tamil-ai-chat/scripts/sync-cloud-dream-native.sh
+
       - name: Sync FaceFusion native plugin from facefusion-mobile (preserving MDW features)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -209,6 +216,17 @@ jobs:
           grep -q "com.hcode91.stableandroid.MainActivity" "$MANIFEST"
           grep -q "com.hcode91.stableandroid.WorkService" "$MANIFEST"
           echo "Inpaint native libs, assets, layout, bridge, and activity verified!"
+
+      - name: Verify Cloud Dream Studio native integration
+        run: |
+          MAIN_DIR="artifacts/tamil-ai-chat/android/app/src/main"
+          MANIFEST="$MAIN_DIR/AndroidManifest.xml"
+          test -f "$MAIN_DIR/java/com/nvmkdream/clouddreamstudio/MainActivity.kt"
+          test -f "$MAIN_DIR/java/com/smk1/tamilaichat/CloudDreamModule.kt"
+          test -f "$MAIN_DIR/res/drawable-nodpi/bg_studio_feather.jpg"
+          test -f "$MAIN_DIR/res/values/cloud_dream_themes.xml"
+          grep -q "com.nvmkdream.clouddreamstudio.MainActivity" "$MANIFEST"
+          echo "Cloud Dream Studio native bridge, resources, and activity verified!"
 
       - name: Inject custom icons via ImageMagick
         run: |
@@ -307,7 +325,7 @@ jobs:
           sleep 2
           gh release create "$TAG" "$APK_NAME" \
             --title "My Dream Women — Build ${{ github.run_number }}" \
-            --notes "$(printf '%s\n\nSynced Inpaint: %s\nSynced FaceFusion: %s\n' "$(git log -1 --pretty='format:%B' HEAD)" "${INPAINT_RELEASE_TAG:-unknown}" "${FACEFUSION_RELEASE_TAG:-unknown}")" \
+            --notes "$(printf '%s\n\nSynced Inpaint: %s\nSynced FaceFusion: %s\nSynced Cloud Dream Studio: %s\n' "$(git log -1 --pretty='format:%B' HEAD)" "${INPAINT_RELEASE_TAG:-unknown}" "${FACEFUSION_RELEASE_TAG:-unknown}" "${CLOUD_DREAM_RELEASE_TAG:-unknown}")" \
             --latest \
             --repo ${{ github.repository }}
           echo "https://github.com/${{ github.repository }}/releases/download/$TAG/$APK_NAME"

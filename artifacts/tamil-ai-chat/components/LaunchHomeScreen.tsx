@@ -36,6 +36,7 @@ const CARD_IMAGES = {
   faceSwap: require('../assets/images/home_card_face_swap.png'),
   cloud: require('../assets/images/home_card_cloud.png'),
   inpaint: require('../assets/images/home_card_inpaint.png'),
+  cloudDream: require('../assets/images/home_card_cloud_dream.png'),
 };
 
 type Feature = {
@@ -144,6 +145,25 @@ export default function LaunchHomeScreen() {
       await studio.openInpaint(opts);
     } catch (err: any) {
       Alert.alert('Inpaint Studio', err?.message || 'Could not launch Inpaint Studio.');
+    }
+  };
+
+  const openCloudDreamStudio = async () => {
+    if (Platform.OS !== 'android') {
+      Alert.alert('Android Only', 'Cloud Dream Studio runs natively on Android.');
+      return;
+    }
+    const studio = (NativeModules as {
+      CloudDreamStudio?: { openCloudDream?: () => Promise<boolean> };
+    }).CloudDreamStudio;
+    if (!studio?.openCloudDream) {
+      Alert.alert('Cloud Dream Studio', 'Cloud Dream Studio native module is not available in this build.');
+      return;
+    }
+    try {
+      await studio.openCloudDream();
+    } catch (err: any) {
+      Alert.alert('Cloud Dream Studio', err?.message || 'Could not launch Cloud Dream Studio.');
     }
   };
 
@@ -461,31 +481,55 @@ export default function LaunchHomeScreen() {
           ))}
         </View>
 
-        <TouchableOpacity
-          accessibilityRole="button"
-          accessibilityLabel="Inpaint, Edit Images"
-          activeOpacity={0.86}
-          style={[styles.inpaintBannerCard, { width: '100%', height: inpaintBannerHeight }]}
-          onPress={openInpaintStudio}
-        >
-          <Image
-            source={CARD_IMAGES.inpaint}
-            style={styles.cardImage}
-            resizeMode="cover"
-          />
-          <LinearGradient
-            colors={['rgba(24, 32, 78, 0.25)', 'rgba(107, 33, 168, 0.55)', 'rgba(15, 23, 42, 0.85)']}
-            start={{ x: 0, y: 0.5 }}
-            end={{ x: 1, y: 0.5 }}
-            style={styles.inpaintBannerOverlay}
+        <View style={[styles.bottomStudioRow, { height: inpaintBannerHeight }]}>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Inpaint, Edit Images"
+            activeOpacity={0.86}
+            style={[styles.bottomStudioCard, { height: inpaintBannerHeight }]}
+            onPress={openInpaintStudio}
           >
-            <View style={styles.cardTextCol}>
-              <Text numberOfLines={1} style={styles.inpaintBannerTitle}>Inpaint</Text>
-              <Text numberOfLines={1} style={styles.inpaintBannerSubtitle}>Edit Images</Text>
-            </View>
-            <Ionicons name="arrow-forward" size={22} color="#FFFFFF" />
-          </LinearGradient>
-        </TouchableOpacity>
+            <Image
+              source={CARD_IMAGES.inpaint}
+              style={styles.cardImage}
+              resizeMode="cover"
+            />
+            <LinearGradient
+              colors={['transparent', 'rgba(10, 16, 36, 0.35)', 'rgba(5, 11, 28, 0.88)']}
+              style={styles.bottomStudioOverlay}
+            >
+              <View style={styles.cardTextCol}>
+                <Text numberOfLines={1} style={styles.bottomStudioTitle}>Inpaint</Text>
+                <Text numberOfLines={1} style={styles.bottomStudioSubtitle}>Edit Images</Text>
+              </View>
+              <Ionicons name="arrow-forward" size={16} color="#FFFFFF" style={styles.cardArrow} />
+            </LinearGradient>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Cloud Dream Studio, Photo and Video"
+            activeOpacity={0.86}
+            style={[styles.bottomStudioCard, { height: inpaintBannerHeight }]}
+            onPress={openCloudDreamStudio}
+          >
+            <Image
+              source={CARD_IMAGES.cloudDream}
+              style={styles.cardImage}
+              resizeMode="cover"
+            />
+            <LinearGradient
+              colors={['transparent', 'rgba(10, 16, 36, 0.35)', 'rgba(5, 11, 28, 0.88)']}
+              style={styles.bottomStudioOverlay}
+            >
+              <View style={styles.cardTextCol}>
+                <Text numberOfLines={1} style={styles.bottomStudioTitle}>Cloud Dream</Text>
+                <Text numberOfLines={1} style={styles.bottomStudioSubtitle}>Studio • Photo & Video</Text>
+              </View>
+              <Ionicons name="arrow-forward" size={16} color="#FFFFFF" style={styles.cardArrow} />
+            </LinearGradient>
+          </TouchableOpacity>
+        </View>
       </View>
     </SafeAreaView>
   </ImageBackground>
@@ -591,8 +635,15 @@ const styles = StyleSheet.create({
   cardArrow: {
     marginBottom: 2,
   },
-  inpaintBannerCard: {
-    borderRadius: 24,
+  bottomStudioRow: {
+    width: '100%',
+    flexDirection: 'row',
+    gap: 10,
+    alignItems: 'center',
+  },
+  bottomStudioCard: {
+    flex: 1,
+    borderRadius: 20,
     overflow: 'hidden',
     borderWidth: 1.5,
     borderColor: 'rgba(251, 207, 232, 0.85)',
@@ -603,28 +654,30 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
     shadowOffset: { width: 0, height: 3 },
   },
-  inpaintBannerOverlay: {
+  bottomStudioOverlay: {
     ...StyleSheet.absoluteFillObject,
-    paddingHorizontal: 18,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-end',
     justifyContent: 'space-between',
-    borderRadius: 24,
+    gap: 6,
+    borderRadius: 20,
   },
-  inpaintBannerTitle: {
+  bottomStudioTitle: {
     color: '#FFFFFF',
-    fontSize: 20,
+    fontSize: 15,
     fontWeight: '800',
-    letterSpacing: 0.3,
-    textShadowColor: 'rgba(0,0,0,0.65)',
+    letterSpacing: 0.2,
+    textShadowColor: 'rgba(0,0,0,0.75)',
     textShadowRadius: 4,
   },
-  inpaintBannerSubtitle: {
-    color: '#FCE7F3',
-    fontSize: 13,
+  bottomStudioSubtitle: {
+    color: '#E2E8F0',
+    fontSize: 10.5,
     fontWeight: '600',
-    marginTop: 2,
-    textShadowColor: 'rgba(0,0,0,0.6)',
+    marginTop: 1,
+    textShadowColor: 'rgba(0,0,0,0.7)',
     textShadowRadius: 3,
   },
 });

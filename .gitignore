@@ -56,3 +56,7 @@ artifacts/tamil-ai-chat/plugins/inpaint-native/java/
 artifacts/tamil-ai-chat/plugins/inpaint-native/res/
 artifacts/tamil-ai-chat/plugins/inpaint-native/assets/
 artifacts/tamil-ai-chat/plugins/inpaint-native/jniLibs/
+
+# Cloud Dream Studio synced native sources and resources (fetched during CI)
+artifacts/tamil-ai-chat/plugins/cloud-dream-native/java/
+artifacts/tamil-ai-chat/plugins/cloud-dream-native/res/

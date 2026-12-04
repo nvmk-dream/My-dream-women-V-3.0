@@ -94,7 +94,8 @@
       "./plugins/withOperaIntent",
       "./plugins/withInstalledApk",
       "./plugins/withFaceFusionNative",
-      "./plugins/withInpaintNative"
+      "./plugins/withInpaintNative",
+      "./plugins/withCloudDreamNative"
     ],
     "experiments": {
       "typedRoutes": true
