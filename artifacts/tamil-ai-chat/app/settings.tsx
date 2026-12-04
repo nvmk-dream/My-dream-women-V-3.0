@@ -41,7 +41,7 @@ const BUILTIN_PHOTO_STYLES: GlobalStyleEntry[] = [
   { id: 'seductive',  label: 'Seductive',      prompt: 'seductive pose, alluring, provocative look' },
   { id: 'wet',        label: 'Wet Clothes',    prompt: 'wet clothes, drenched, see through wet fabric' },
   { id: 'legs',       label: 'Legs Spread',    prompt: 'legs spread wide, revealing pose' },
-  { id: 'saree',      label: 'Saree Tuck',     prompt: 'lifting saree up, revealing thighs, traditional saree' },
+  { id: 'saree',      label: 'Saree Tuck',     prompt: 'traditional full-length saree pulled upward and tucked snugly at knee level waist with thick bunched fabric folds around waist and hips, bare calves below knees, never a cut short skirt' },
   { id: 'sleeping',   label: 'Sleeping',       prompt: 'sleeping pose, exposed, lying down' },
 ];
 
