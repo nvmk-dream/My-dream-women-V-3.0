@@ -56,7 +56,7 @@ jobs:
             else
               echo "ImageMagick apt skipped/timed out; ensuring Python Pillow fallback..."
               python3 -c "import PIL" 2>/dev/null || pip3 install --break-system-packages -q pillow
-              python3 -c "import PIL; print("Pillow ready:", PIL.__version__)"
+              python3 -c "import PIL; print('Pillow ready:', PIL.__version__)"
             fi
           fi
 
@@ -241,18 +241,7 @@ jobs:
               convert "$ADAPTIVE" -resize "${FOREGROUND_PX}x${FOREGROUND_PX}!" \
                 -define png:compression-level=9 "$DIR/ic_launcher_foreground.png"
             else
-              python3 - "$ICON" "$ADAPTIVE" "$DIR" "$LAUNCHER_PX" "$FOREGROUND_PX" <<'PY'
-import sys
-from PIL import Image
-icon_p, adapt_p, out_dir, l_px, f_px = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
-with Image.open(icon_p) as im:
-    im = im.convert("RGBA").resize((l_px, l_px), Image.Resampling.LANCZOS)
-    im.save(f"{out_dir}/ic_launcher.png", format="PNG", compress_level=9)
-    im.save(f"{out_dir}/ic_launcher_round.png", format="PNG", compress_level=9)
-with Image.open(adapt_p) as im:
-    im = im.convert("RGBA").resize((f_px, f_px), Image.Resampling.LANCZOS)
-    im.save(f"{out_dir}/ic_launcher_foreground.png", format="PNG", compress_level=9)
-PY
+              python3 -c "import sys; from PIL import Image; ip,ap,od,lp,fp = sys.argv[1],sys.argv[2],sys.argv[3],int(sys.argv[4]),int(sys.argv[5]); im=Image.open(ip).convert('RGBA').resize((lp,lp), Image.Resampling.LANCZOS); im.save(od+'/ic_launcher.png', format='PNG', compress_level=9); im.save(od+'/ic_launcher_round.png', format='PNG', compress_level=9); af=Image.open(ap).convert('RGBA').resize((fp,fp), Image.Resampling.LANCZOS); af.save(od+'/ic_launcher_foreground.png', format='PNG', compress_level=9)" "$ICON" "$ADAPTIVE" "$DIR" "$LAUNCHER_PX" "$FOREGROUND_PX"
             fi
 
             echo "$FOLDER done"
