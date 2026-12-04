@@ -170,6 +170,7 @@ export async function tryOpenAICompatible(
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
+      "User-Agent": "MyDreamWomen/3.0",
     },
     body: JSON.stringify(body),
     signal,
@@ -319,10 +320,19 @@ export async function generateServerAiResponse(request: ServerAiRequest): Promis
           { keyIdx: keyIndex, model, quota, keyBad, pool: isStoryMode ? "multimedia" : "for_chat", msg: error?.message?.slice(0, 200) },
           "Chat attempt failed",
         );
+        const msgLower = String(error?.message ?? "").toLowerCase();
+        const geoBlocked = msgLower.includes("user location is not supported");
+        if (geoBlocked) {
+          log.warn?.({ pool: isStoryMode ? "multimedia" : "for_chat" }, "Server region blocked by Google API — jumping to OpenRouter/Groq fallback");
+          break;
+        }
         if (quota) quotaErrorCount++;
         if (keyBad || quota) break;
         if (error?.code === "TIMEOUT" && Date.now() >= deadline) break;
       }
+    }
+    if (String(lastError?.message ?? "").toLowerCase().includes("user location is not supported")) {
+      break;
     }
     if (Date.now() >= deadline) {
       timedOut = true;
@@ -332,9 +342,10 @@ export async function generateServerAiResponse(request: ServerAiRequest): Promis
 
   const openRouterKeys = getOpenRouterKeys();
   const openRouterModels = [
-    "meta-llama/llama-3.1-8b-instruct:free",
-    "google/gemma-2-9b-it:free",
-    "mistralai/mistral-7b-instruct:free",
+    "google/gemma-4-31b-it:free",
+    "google/gemma-4-26b-a4b-it:free",
+    "openrouter/free",
+    "nvidia/nemotron-3.5-super-vl:free",
   ];
   for (const key of openRouterKeys) {
     for (const model of openRouterModels) {
@@ -366,6 +377,45 @@ export async function generateServerAiResponse(request: ServerAiRequest): Promis
           { provider: "openrouter", model, msg: error?.message?.slice(0, 200) },
           "OpenRouter attempt failed",
         );
+      }
+    }
+  }
+
+  const groqKey = (
+    process.env["GROQ_KEY"] ||
+    process.env["Groq_key"] ||
+    process.env["groq_key"] ||
+    process.env["GROQ_API_KEY"] ||
+    ""
+  ).trim();
+  if (groqKey) {
+    const groqModels = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"];
+    for (const model of groqModels) {
+      if (Date.now() >= deadline) {
+        timedOut = true;
+        break;
+      }
+      const controller = new AbortController();
+      const attemptTimeout = remainingAttemptTime(deadline);
+      const timer = setTimeout(() => controller.abort(), attemptTimeout);
+      try {
+        const content = await tryOpenAICompatible(
+          "https://api.groq.com/openai/v1",
+          groqKey,
+          model,
+          systemPrompt,
+          messages,
+          controller.signal,
+        );
+        clearTimeout(timer);
+        log.info?.({ provider: "groq", model }, "Chat success via Groq fallback");
+        return content;
+      } catch (error: any) {
+        clearTimeout(timer);
+        lastError = error;
+        if (isQuotaError(error)) quotaErrorCount++;
+        if (error?.name === "AbortError") timedOut = true;
+        log.warn?.({ provider: "groq", model, msg: error?.message?.slice(0, 200) }, "Groq attempt failed");
       }
     }
   }

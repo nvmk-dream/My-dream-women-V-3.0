@@ -158,12 +158,19 @@ router.post("/image-to-prompt", async (req, res) => {
               const errorInfo = detectErrorType(e);
               const msgLower = String(e?.message || "").toLowerCase();
               req.log.warn({ model, keyTail: currentGeminiKey.slice(-6), err: e?.message?.slice(0, 120) }, "Gemini model failed");
+              if (msgLower.includes("user location is not supported")) {
+                throw Object.assign(new Error("GEO_BLOCKED"), { geoBlocked: true });
+              }
               if (errorInfo.key_dead || msgLower.includes("429") || msgLower.includes("quota")) {
                 break; // skip to next key immediately
               }
             }
           }
         } catch (e: any) {
+          if (e?.geoBlocked) {
+            req.log.warn("Gemini region blocked on server — jumping to OpenRouter vision fallback");
+            break;
+          }
           req.log.warn({ keyTail: currentGeminiKey.slice(-6), err: e?.message?.slice(0, 120) }, "Gemini key skipped");
         }
       }
@@ -182,10 +189,10 @@ router.post("/image-to-prompt", async (req, res) => {
 
     if (orKey) {
       const visionModels = [
-        "google/gemini-2.0-flash-exp:free",
-        "google/gemini-flash-1.5",
-        "meta-llama/llama-4-maverick",
-        "meta-llama/llama-4-scout",
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-26b-a4b-it:free",
+        "nvidia/nemotron-3.5-super-vl:free",
+        "openrouter/free",
       ];
       
       for (const model of visionModels) {

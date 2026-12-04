@@ -160,6 +160,7 @@ async function tryGeminiKeys(
         console.error(`[analyze-file][${logLabel}] model=${model} key=...${key.slice(-6)} failed: ${msg}`);
         errors.push(`${model} ...${key.slice(-6)}: ${msg}`);
         // If safety block — try next model; if auth error — try next key
+        if (msg.toLowerCase().includes("user location is not supported")) return { text: null, errors: [...errors, msg] };
         if (msg.includes("API_KEY") || msg.includes("auth") || msg.includes("credential") || msg.includes("403") || msg.includes("401") || msg.includes("429") || msg.includes("quota")) break;
         continue;
       }
@@ -170,7 +171,8 @@ async function tryGeminiKeys(
 
 // ── Groq vision fallback (tries multiple models) ──────────────────────────────
 const GROQ_VISION_MODELS = [
-  "meta-llama/llama-4-scout-17b-16e-instruct",
+  "google/gemma-4-31b-it:free",
+  "google/gemma-4-26b-a4b-it:free",
   "llama-3.2-90b-vision-preview",
   "llama-3.2-11b-vision-preview",
 ];
