@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -44,15 +44,21 @@ jobs:
           fi
           echo "Android SDK setup complete"
 
-      - name: Ensure ImageMagick is available
+      - name: Ensure ImageMagick or Pillow is available
         run: |
-          if ! command -v convert >/dev/null 2>&1; then
-            timeout 300s sudo apt-get update
-            timeout 300s sudo apt-get install -y imagemagick
-          else
+          if command -v convert >/dev/null 2>&1; then
             echo "Using ImageMagick already available on the runner"
+            convert --version | head -2
+          else
+            echo "Installing minimal ImageMagick (--no-install-recommends)..."
+            if timeout 120s sudo apt-get update && timeout 120s sudo apt-get install -y --no-install-recommends imagemagick; then
+              convert --version | head -2
+            else
+              echo "ImageMagick apt skipped/timed out; ensuring Python Pillow fallback..."
+              python3 -c "import PIL" 2>/dev/null || pip3 install --break-system-packages -q pillow
+              python3 -c "import PIL; print("Pillow ready:", PIL.__version__)"
+            fi
           fi
-          convert --version | head -2
 
       - name: Install pnpm
         run: npm install -g pnpm@10
@@ -227,12 +233,27 @@ jobs:
             DIR="$RES/$FOLDER"
             mkdir -p "$DIR"
 
-            convert "$ICON" -resize "${LAUNCHER_PX}x${LAUNCHER_PX}!" \
-              -define png:compression-level=9 "$DIR/ic_launcher.png"
-            convert "$ICON" -resize "${LAUNCHER_PX}x${LAUNCHER_PX}!" \
-              -define png:compression-level=9 "$DIR/ic_launcher_round.png"
-            convert "$ADAPTIVE" -resize "${FOREGROUND_PX}x${FOREGROUND_PX}!" \
-              -define png:compression-level=9 "$DIR/ic_launcher_foreground.png"
+            if command -v convert >/dev/null 2>&1; then
+              convert "$ICON" -resize "${LAUNCHER_PX}x${LAUNCHER_PX}!" \
+                -define png:compression-level=9 "$DIR/ic_launcher.png"
+              convert "$ICON" -resize "${LAUNCHER_PX}x${LAUNCHER_PX}!" \
+                -define png:compression-level=9 "$DIR/ic_launcher_round.png"
+              convert "$ADAPTIVE" -resize "${FOREGROUND_PX}x${FOREGROUND_PX}!" \
+                -define png:compression-level=9 "$DIR/ic_launcher_foreground.png"
+            else
+              python3 - "$ICON" "$ADAPTIVE" "$DIR" "$LAUNCHER_PX" "$FOREGROUND_PX" <<'PY'
+import sys
+from PIL import Image
+icon_p, adapt_p, out_dir, l_px, f_px = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
+with Image.open(icon_p) as im:
+    im = im.convert("RGBA").resize((l_px, l_px), Image.Resampling.LANCZOS)
+    im.save(f"{out_dir}/ic_launcher.png", format="PNG", compress_level=9)
+    im.save(f"{out_dir}/ic_launcher_round.png", format="PNG", compress_level=9)
+with Image.open(adapt_p) as im:
+    im = im.convert("RGBA").resize((f_px, f_px), Image.Resampling.LANCZOS)
+    im.save(f"{out_dir}/ic_launcher_foreground.png", format="PNG", compress_level=9)
+PY
+            fi
 
             echo "$FOLDER done"
           done
