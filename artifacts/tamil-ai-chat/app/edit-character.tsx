@@ -186,7 +186,8 @@ export default function EditCharacterScreen() {
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [analyzingFields, setAnalyzingFields] = useState(false);
   const [showCloudUrl, setShowCloudUrl] = useState(false);
-  const [cloudPickerTarget, setCloudPickerTarget] = useState<'main' | 'normal' | 'presana' | null>(null);
+  const [cloudPickerTarget, setCloudPickerTarget] = useState<'main' | 'normal' | 'presana' | 'attire' | null>(null);
+  const [analyzingLabel, setAnalyzingLabel] = useState('📸 Photo analyze ஆகுது...');
   const [cloudUrlInput, setCloudUrlInput] = useState('');
   const [normalMode, setNormalMode] = useState(false);
   const [presanaBehaviour, setPresanaBehaviour] = useState('');
@@ -484,10 +485,13 @@ export default function EditCharacterScreen() {
   // Map backend's structured profile response → FACE / BODY / ATTIRE boxes.
   // Parsing now happens server-side (avatar-profile.ts) with a looser regex and
   // a raw-text fallback, so this just applies whatever came back.
-  const fillBoxesFromProfile = (profile: { face: string; body: string; attire: string }) => {
-    if (profile.face)   setFaceDesc(profile.face);
-    if (profile.body)   setBodyDesc(profile.body);
-    if (profile.attire) setAttireDesc(profile.attire);
+  const fillBoxesFromProfile = (
+    profile: { face: string; body: string; attire: string },
+    targetField: 'face' | 'body' | 'attire',
+  ) => {
+    if (targetField === 'face' && profile.face)     setFaceDesc(profile.face);
+    if (targetField === 'body' && profile.body)     setBodyDesc(profile.body);
+    if (targetField === 'attire' && profile.attire) setAttireDesc(profile.attire);
   };
 
   // Downscale a picked photo to a small JPEG before sending to the vision API.
@@ -511,30 +515,70 @@ export default function EditCharacterScreen() {
   // images. This replaces the old client-side flow that depended on the user
   // having entered app-local "Multimedia Gemini" keys.
   // cacheUri: cloudinary URL used as cache key (matches chat's avprofile_chpres_... key)
-  const analyzeAndFillFields = async (base64: string, cacheUri?: string) => {
+  const analyzeAndFillFields = async (
+    base64: string,
+    targetField: 'face' | 'body' | 'attire',
+    cacheUri?: string,
+  ) => {
     try {
-      // Cache key matching chat.tsx pattern: avprofile_chpres_<uri tail>
+      const labelMap = {
+        face: '📸 Main Avatar analyze ஆகுது... Face (முக அமைப்பு) மட்டும் fill ஆகும்',
+        body: '📸 Presana Avatar analyze ஆகுது... Body (உடல் அமைப்பு) மட்டும் fill ஆகும்',
+        attire: '👗 Sample Image analyze ஆகுது... Attire (உடை) மட்டும் fill ஆகும்',
+      };
+      setAnalyzingLabel(labelMap[targetField]);
+
+      // Separate JSON cache key per target field to prevent collision with chat.tsx string cache
       const cKey = cacheUri
-        ? 'avprofile_chpres_' + cacheUri.replace(/[^a-zA-Z0-9]/g, '').slice(-24)
+        ? `avprofile_editjson_${targetField}_` + cacheUri.replace(/[^a-zA-Z0-9]/g, '').slice(-24)
         : null;
 
-      // Check cache first (same as chat.tsx)
       if (cKey) {
         const cachedRaw = await AsyncStorage.getItem(cKey);
         if (cachedRaw) {
-          try { fillBoxesFromProfile(JSON.parse(cachedRaw)); return; } catch {}
+          try {
+            const parsed = JSON.parse(cachedRaw);
+            if (parsed && parsed[targetField]) {
+              fillBoxesFromProfile(parsed, targetField);
+              return;
+            }
+          } catch {}
         }
       }
 
       const profile = await analyzeAvatarProfile(base64, 'image/jpeg');
-      if (!profile.face && !profile.body && !profile.attire) {
-        Alert.alert('⚠️ Analysis தோல்வி', 'AI response-ல் expected fields வரல். மீண்டும் try பண்ணுங்க.');
+      const extracted = targetField === 'face' ? profile.face : targetField === 'body' ? profile.body : profile.attire;
+      if (!extracted) {
+        Alert.alert('⚠️ Analysis தோல்வி', `AI response-ல் ${targetField.toUpperCase()} விவரம் வரல. மீண்டும் try பண்ணுங்க.`);
         return;
       }
       if (cKey) await AsyncStorage.setItem(cKey, JSON.stringify(profile));
-      fillBoxesFromProfile(profile);
+      fillBoxesFromProfile(profile, targetField);
     } catch (e: any) {
       Alert.alert('⚠️ Analysis Error', String(e?.message ?? e).slice(0, 300));
+    }
+  };
+
+  const pickAttireSampleFromGallery = async () => {
+    const perm = await requestPhotoVideoPermissionsAsync();
+    if (!perm.granted) { Alert.alert('Permission', 'Gallery permission வேணும்'); return; }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      quality: 0.85, allowsEditing: false, base64: true,
+    });
+    if (!result.canceled && result.assets[0]) {
+      const asset = result.assets[0];
+      setAnalyzingFields(true);
+      try {
+        const analysisB64 = await resizeForAnalysis(asset.uri) ?? asset.base64;
+        if (!analysisB64) {
+          Alert.alert('⚠️ Error', 'Sample image படிக்க முடியல.');
+          return;
+        }
+        await analyzeAndFillFields(analysisB64, 'attire', asset.uri);
+      } finally {
+        setAnalyzingFields(false);
+      }
     }
   };
 
@@ -558,7 +602,7 @@ export default function EditCharacterScreen() {
           // and time out the Gemini vision call. Downscale to a small copy just for analysis.
           setAnalyzingFields(true);
           const analysisB64 = await resizeForAnalysis(asset.uri) ?? asset.base64;
-          await analyzeAndFillFields(analysisB64, cloudUrl.url).finally(() => setAnalyzingFields(false));
+          await analyzeAndFillFields(analysisB64, 'face', cloudUrl.url).finally(() => setAnalyzingFields(false));
         } catch {
           Alert.alert('Upload failed', 'Cloud upload தோல்வி — ☁️ Cloud URL option use பண்ணுங்க');
         } finally {
@@ -593,15 +637,28 @@ export default function EditCharacterScreen() {
     const target = cloudPickerTarget;
     setCloudPickerTarget(null);
     if (!target) return;
+    if (target === 'attire') {
+      if (res.base64) {
+        setAnalyzingFields(true);
+        await analyzeAndFillFields(res.base64, 'attire', res.url).finally(() => setAnalyzingFields(false));
+      } else {
+        Alert.alert('⚠️ Error', 'Cloud sample image analyze செய்ய முடியல.');
+      }
+      return;
+    }
+
     if (target === 'main') setAvatarPhotoUri(res.url);
     else if (target === 'normal') setNormalAvatarUri(res.url);
     else setPresanaAvatarUri(res.url);
 
     await persistPickedAvatar(target, res.url);
 
-    if (res.base64 && (target === 'main' || target === 'presana')) {
+    if (res.base64 && target === 'main') {
       setAnalyzingFields(true);
-      await analyzeAndFillFields(res.base64, res.url).finally(() => setAnalyzingFields(false));
+      await analyzeAndFillFields(res.base64, 'face', res.url).finally(() => setAnalyzingFields(false));
+    } else if (res.base64 && target === 'presana') {
+      setAnalyzingFields(true);
+      await analyzeAndFillFields(res.base64, 'body', res.url).finally(() => setAnalyzingFields(false));
     }
   };
 
@@ -630,11 +687,12 @@ export default function EditCharacterScreen() {
           const cloudUrl = await uploadToCloudinary(asset.base64, mime, 'my-girls/avatars');
           if (mode === 'normal') setNormalAvatarUri(cloudUrl.url);
           else setPresanaAvatarUri(cloudUrl.url);
-          // Auto-analyze presana: same as chat.tsx analyzeAvatar — pass cloudUrl for caching
-          // Resize/compress FIRST — see note in pickAvatar above
-          setAnalyzingFields(true);
-          const analysisB64m = await resizeForAnalysis(asset.uri) ?? asset.base64;
-          await analyzeAndFillFields(analysisB64m, cloudUrl.url).finally(() => setAnalyzingFields(false));
+          // Only Presana Mode avatar auto-fills bodyDesc; Normal avatar never overwrites fields
+          if (mode === 'presana') {
+            setAnalyzingFields(true);
+            const analysisB64m = await resizeForAnalysis(asset.uri) ?? asset.base64;
+            await analyzeAndFillFields(analysisB64m, 'body', cloudUrl.url).finally(() => setAnalyzingFields(false));
+          }
         } catch {
           Alert.alert('Upload Failed', 'Cloud upload தோல்வி — ☁️ Cloud URL option use பண்ணுங்க');
         } finally { setUploadingAvatar(false); }
@@ -798,6 +856,8 @@ export default function EditCharacterScreen() {
               ? '😈 Presana Cloud Photo'
               : cloudPickerTarget === 'normal'
               ? '😇 Normal Cloud Photo'
+              : cloudPickerTarget === 'attire'
+              ? '👗 Dress Sample (Cloud)'
               : '☁️ Character Cloud Photo'
           }
           initialCharId={persona.id}
@@ -1508,14 +1568,30 @@ export default function EditCharacterScreen() {
           {analyzingFields && (
             <View style={{ flexDirection:'row', alignItems:'center', marginBottom:8, padding:10, backgroundColor:theme.surfaceRaised, borderWidth:1, borderColor:'rgba(216, 180, 254, 0.7)', borderRadius:8 }}>
               <ActivityIndicator size="small"  style={{ marginRight:8 }} />
-              <Text style={{ color:theme.secondaryText, fontSize:13, fontWeight:'600' }}>📸 Photo analyze ஆகுது... Face/Body/Attire auto-fill ஆகும்</Text>
+              <Text style={{ color:theme.secondaryText, fontSize:13, fontWeight:'600', flex:1 }}>{analyzingLabel}</Text>
             </View>
           )}
-          <Field label="A. முக அமைப்பு (FACE)" value={faceDesc} onChange={setFaceDesc} hint="e.g. beautiful Tamil woman, 24 years old, long wavy black hair..." minH={80} wordInputs={wordInputs} onSetWordInputs={setWordInputs} />
+          <Field label="A. முக அமைப்பு (FACE — Main Avatar)" value={faceDesc} onChange={setFaceDesc} hint="Main Avatar மாற்றினால் auto-fill ஆகும்..." minH={80} wordInputs={wordInputs} onSetWordInputs={setWordInputs} />
           <View style={styles.divider} />
-          <Field label="B. உடல் அமைப்பு (BODY)" value={bodyDesc} onChange={setBodyDesc} hint="e.g. slim curvy figure, natural proportioned..." minH={60} wordInputs={wordInputs} onSetWordInputs={setWordInputs} />
+          <Field label="B. உடல் அமைப்பு (BODY — Presana Avatar)" value={bodyDesc} onChange={setBodyDesc} hint="Presana Avatar மாற்றினால் auto-fill ஆகும்..." minH={60} wordInputs={wordInputs} onSetWordInputs={setWordInputs} />
           <View style={styles.divider} />
-          <Field label="C. உடை (ATTIRE)" value={attireDesc} onChange={setAttireDesc} hint="e.g. casual salwar or jeans and top..." minH={80} wordInputs={wordInputs} onSetWordInputs={setWordInputs} />
+          <Field label="C. உடை (ATTIRE — Optional / Sample Image)" value={attireDesc} onChange={setAttireDesc} hint="தேவைப்பட்டால் prompt type பண்ணவும் அல்லது கீழே Sample image கொடுக்கவும்..." minH={80} wordInputs={wordInputs} onSetWordInputs={setWordInputs} />
+          <View style={{ flexDirection: 'row', gap: 10, marginTop: 8, marginBottom: 4 }}>
+            <TouchableOpacity
+              style={{ flex: 1, paddingVertical: 9, paddingHorizontal: 12, backgroundColor: theme.surfaceRaised, borderWidth: 1, borderColor: 'rgba(192, 132, 252, 0.7)', borderRadius: 12, alignItems: 'center' }}
+              onPress={pickAttireSampleFromGallery}
+              disabled={analyzingFields}
+            >
+              <Text style={{ color: '#C084FC', fontSize: 12, fontWeight: '700' }}>📸 Gallery Sample → Attire</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={{ flex: 1, paddingVertical: 9, paddingHorizontal: 12, backgroundColor: theme.surfaceRaised, borderWidth: 1, borderColor: 'rgba(96, 165, 250, 0.7)', borderRadius: 12, alignItems: 'center' }}
+              onPress={() => setCloudPickerTarget('attire')}
+              disabled={analyzingFields}
+            >
+              <Text style={{ color: '#60A5FA', fontSize: 12, fontWeight: '700' }}>☁️ Cloud Sample → Attire</Text>
+            </TouchableOpacity>
+          </View>
         </SectionCard>
 
         <Text style={styles.footerNote}>

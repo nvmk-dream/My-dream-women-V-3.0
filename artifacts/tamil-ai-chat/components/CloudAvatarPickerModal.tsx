@@ -67,10 +67,10 @@ interface CloudAvatarPickerModalProps {
   visible: boolean;
   title?: string;
   initialCharId?: string;
-  targetSlot: 'main' | 'normal' | 'presana';
+  targetSlot: 'main' | 'normal' | 'presana' | 'attire' | 'sample';
   onClose: () => void;
   onApply: (result: SavedCloudAvatarResult) => void;
-  onFallbackPasteUrl?: (slot: 'main' | 'normal' | 'presana') => void;
+  onFallbackPasteUrl?: (slot: 'main' | 'normal' | 'presana' | 'attire' | 'sample') => void;
 }
 
 const InpaintNativeBridge = NativeModules.InpaintStudio as

@@ -94,9 +94,10 @@ COMMUNICATION STYLE: (பேசும் style தமிழ்ல)
 Respond with only these labeled lines, nothing else — no intro, no refusal, no English translation after the Tamil text.`;
 
 const OPENROUTER_VISION_MODELS = [
-  "google/gemini-2.0-flash-exp:free",
-  "qwen/qwen2.5-vl-72b-instruct",
-  "qwen/qwen2.5-vl-7b-instruct",
+  "google/gemma-4-31b-it:free",
+  "google/gemma-4-26b-a4b-it:free",
+  "nvidia/nemotron-3.5-super-vl:free",
+  "openrouter/free",
 ];
 
 async function generateWithGemini(base64: string, mimeType: string): Promise<string> {
@@ -117,6 +118,10 @@ async function generateWithGemini(base64: string, mimeType: string): Promise<str
       throw new Error("SAFETY"); // empty text = blocked by safety → try next key / fallback
     } catch (err: any) {
       lastErr = err;
+      const msgLower = String(err?.message ?? "").toLowerCase();
+      if (msgLower.includes("user location is not supported")) {
+        break; // fast-skip to OpenRouter vision fallback on region-blocked hosts
+      }
       if (!isSkippableGeminiErr(err)) throw err;
     }
   }

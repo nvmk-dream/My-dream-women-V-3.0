@@ -131,6 +131,7 @@ import * as MediaLibrary from 'expo-media-library';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { ALL_PERSONAS, Persona } from '../constants/personas';
+import CharacterPromptBridgeModal from '../components/CharacterPromptBridgeModal';
 import { ParamsStore } from '../context/params-store';
 import { getSafeExternalHttpUrl, openExternalHttpUrl } from '../utils/external-url';
 
@@ -663,6 +664,7 @@ export default function ChatScreen() {
     prepareSelectedMedia(pending);
   }, [prepareSelectedMedia]));
   const [showGenModal, setShowGenModal] = useState(false);
+  const [showStudioBridge, setShowStudioBridge] = useState(false);
   const [genPrompt, setGenPrompt] = useState('');
   const [selectedStyleId, setSelectedStyleId] = useState('normal');
   const [generatingPhoto, setGeneratingPhoto] = useState(false);
@@ -2514,6 +2516,19 @@ export default function ChatScreen() {
               </TouchableOpacity>
               <View style={styles.fabPillBadge}><Text style={styles.fabPillText}>Translate</Text></View>
             </View>
+
+            <View style={styles.fabWithLabel}>
+              <TouchableOpacity
+                style={[styles.chatFab3D, { backgroundColor: '#7C3AED', alignItems: 'center', justifyContent: 'center' }]}
+                onPress={() => setShowStudioBridge(true)}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel="Character Prompt Bridge"
+              >
+                <Ionicons name="sparkles" size={20} color="#FFFFFF" />
+              </TouchableOpacity>
+              <View style={styles.fabPillBadge}><Text style={styles.fabPillText}>Studio</Text></View>
+            </View>
           </View>
 
           {/* Elegant White-Lavender Pill input bar (No smiley on left, attach on right) */}
@@ -2552,6 +2567,20 @@ export default function ChatScreen() {
         </View>
       </KeyboardAvoidingView>
       </ImageBackground>
+
+      {persona && (
+        <CharacterPromptBridgeModal
+          visible={showStudioBridge}
+          onClose={() => setShowStudioBridge(false)}
+          characterId={persona.id}
+          characterName={persona.name}
+          faceDesc={persona.faceDesc || ''}
+          bodyDesc={persona.bodyDesc || ''}
+          attireDesc={persona.attireDesc || ''}
+          mainAvatarUri={avatarUri}
+          presanaAvatarUri={presanaAvatarUri}
+        />
+      )}
 
       <Modal visible={showGenModal} transparent animationType="slide" onRequestClose={() => setShowGenModal(false)}>
         <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setShowGenModal(false)}>

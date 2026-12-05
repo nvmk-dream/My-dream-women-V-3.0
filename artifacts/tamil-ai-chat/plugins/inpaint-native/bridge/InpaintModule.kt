@@ -1,6 +1,10 @@
 package com.smk1.tamilaichat
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.widget.Toast
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -50,6 +54,26 @@ class InpaintModule(private val reactContext: ReactApplicationContext) :
           }
           if (map.hasKey("sourceUri") && !map.isNull("sourceUri")) {
             intent.putExtra("inpaint_source_uri", map.getString("sourceUri"))
+          }
+          if (map.hasKey("characterName") && !map.isNull("characterName")) {
+            intent.putExtra("inpaint_character_name", map.getString("characterName"))
+          }
+          if (map.hasKey("sampleUrl") && !map.isNull("sampleUrl")) {
+            intent.putExtra("inpaint_sample_url", map.getString("sampleUrl"))
+          }
+          if (map.hasKey("prompt") && !map.isNull("prompt")) {
+            val prompt = map.getString("prompt")?.trim().orEmpty()
+            if (prompt.isNotEmpty()) {
+              intent.putExtra("inpaint_prompt", prompt)
+              activity.getSharedPreferences("character_prompt_bridge", Context.MODE_PRIVATE)
+                .edit()
+                .putString("last_prompt", prompt)
+                .putLong("updated_at", System.currentTimeMillis())
+                .apply()
+              val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+              cm?.setPrimaryClip(ClipData.newPlainText("Character Prompt", prompt))
+              Toast.makeText(activity, "✨ Character prompt copied — ready to paste!", Toast.LENGTH_SHORT).show()
+            }
           }
         }
         activity.startActivity(intent)
