@@ -63,10 +63,20 @@ class CloudDreamModule(private val reactContext: ReactApplicationContext) :
             intent.putExtra("cloud_dream_sample_url", sample)
             prefs.putString("last_sample_url", sample)
           }
+          if (map.hasKey("faceUrl") && !map.isNull("faceUrl")) {
+            val face = map.getString("faceUrl").orEmpty()
+            intent.putExtra("cloud_dream_face_url", face)
+            prefs.putString("last_face_url", face)
+          }
+          if (map.hasKey("dressUrl") && !map.isNull("dressUrl")) {
+            val dress = map.getString("dressUrl").orEmpty()
+            intent.putExtra("cloud_dream_dress_url", dress)
+            prefs.putString("last_dress_url", dress)
+          }
           prefs.putLong("updated_at", System.currentTimeMillis()).apply()
         }
         if (copiedPrompt) {
-          Toast.makeText(activity, "✨ Character prompt copied — ready to paste!", Toast.LENGTH_SHORT).show()
+          Toast.makeText(activity, "✨ Prompt & samples loaded into Cloud Dream Studio!", Toast.LENGTH_SHORT).show()
         }
         activity.startActivity(intent)
         promise.resolve(true)

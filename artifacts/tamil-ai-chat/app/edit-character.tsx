@@ -15,7 +15,7 @@ import * as ImageManipulator from 'expo-image-manipulator';
 import * as Clipboard from 'expo-clipboard';
 import { ALL_PERSONAS, BASE_PROMPT, Persona } from '../constants/personas';
 import { RichEditor } from 'react-native-pell-rich-editor';
-import { uploadToCloudinary, getCloudinaryMeta, setCloudinaryMeta, analyzeAvatarProfile } from '../services/api';
+import { uploadToCloudinary, trackCloudinaryUpload, getCloudinaryMeta, setCloudinaryMeta, analyzeAvatarProfile } from '../services/api';
 import { requestPhotoVideoPermissionsAsync } from '../services/media-permissions';
 import { projectTwoTheme as theme } from '../constants/project-two-theme';
 import CloudAvatarPickerModal, { type SavedCloudAvatarResult } from '../components/CloudAvatarPickerModal';
@@ -596,6 +596,7 @@ export default function EditCharacterScreen() {
         try {
           const mime = asset.mimeType || 'image/jpeg';
           const cloudUrl = await uploadToCloudinary(asset.base64, mime, 'my-girls/avatars');
+          trackCloudinaryUpload('my-girls/avatars', cloudUrl.public_id, cloudUrl.url).catch(() => {});
           setAvatarPhotoUri(cloudUrl.url);
           // Auto-analyze: fill Face/Body/Attire fields from photo (same as chat.tsx analyzeAvatar)
           // Resize/compress FIRST — full-res gallery photos (no crop) make the base64 payload huge
@@ -685,6 +686,7 @@ export default function EditCharacterScreen() {
         try {
           const mime = asset.mimeType || 'image/jpeg';
           const cloudUrl = await uploadToCloudinary(asset.base64, mime, 'my-girls/avatars');
+          trackCloudinaryUpload('my-girls/avatars', cloudUrl.public_id, cloudUrl.url).catch(() => {});
           if (mode === 'normal') setNormalAvatarUri(cloudUrl.url);
           else setPresanaAvatarUri(cloudUrl.url);
           // Only Presana Mode avatar auto-fills bodyDesc; Normal avatar never overwrites fields

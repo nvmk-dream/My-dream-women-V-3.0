@@ -14,7 +14,6 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
 import { useRouter } from 'expo-router';
@@ -193,6 +192,9 @@ export default function CharacterPromptBridgeModal({
         characterName,
         prompt: finalPrompt.trim(),
       };
+      const faceRef = mainAvatarUri || (sourceChoice === 'presana' ? presanaAvatarUri : '') || activeSourceUrl;
+      if (faceRef) opts.faceUrl = faceRef;
+      if (sampleImageUri) opts.dressUrl = sampleImageUri;
       if (activeSourceUrl) opts.sourceUrl = activeSourceUrl;
       if (sampleImageUri) opts.sampleUrl = sampleImageUri;
       onClose();
@@ -206,46 +208,6 @@ export default function CharacterPromptBridgeModal({
     }
   };
 
-  const launchInpaintStudio = async () => {
-    if (Platform.OS !== 'android') {
-      Alert.alert('Android Only', 'Inpaint Studio Android-ல் மட்டுமே இயங்கும்.');
-      return;
-    }
-    const studio = (NativeModules as {
-      InpaintStudio?: { openInpaint?: (opts: Record<string, string>) => Promise<boolean> };
-    }).InpaintStudio;
-    if (!studio?.openInpaint) {
-      Alert.alert('Inpaint Studio', 'Inpaint native module இந்த build-ல் இல்லை.');
-      return;
-    }
-    try {
-      if (finalPrompt.trim()) Clipboard.setString(finalPrompt.trim());
-      const [serverUrl, customChars, stylesAll, stylesActive] = await Promise.all([
-        AsyncStorage.getItem('custom_server_url').catch(() => null),
-        AsyncStorage.getItem('cloud_custom_chars').catch(() => null),
-        AsyncStorage.getItem('photo_styles_cache_all').catch(() => null),
-        AsyncStorage.getItem('photo_styles_cache_active').catch(() => null),
-      ]);
-      const opts: Record<string, string> = {
-        cloudApiBase: serverUrl || 'https://my-dream-women-v-3-0.onrender.com',
-        characterName,
-        prompt: finalPrompt.trim(),
-      };
-      if (customChars) opts.customCharsJson = customChars;
-      const styleRaw = stylesAll || stylesActive;
-      if (styleRaw) opts.photoStylesJson = styleRaw;
-      if (activeSourceUrl.startsWith('http://') || activeSourceUrl.startsWith('https://')) {
-        opts.sourceUrl = activeSourceUrl;
-      } else if (activeSourceUrl) {
-        opts.sourceUri = activeSourceUrl;
-      }
-      if (sampleImageUri) opts.sampleUrl = sampleImageUri;
-      onClose();
-      await studio.openInpaint(opts);
-    } catch (err: any) {
-      Alert.alert('Inpaint Studio', err?.message || 'Open பண்ண முடியல.');
-    }
-  };
 
   const launchFaceSwap = async () => {
     if (Platform.OS !== 'android') {
@@ -266,7 +228,7 @@ export default function CharacterPromptBridgeModal({
         prompt: finalPrompt.trim(),
       };
       if (mainAvatarUri) opts.sourceUrl = mainAvatarUri;
-      if (sampleImageUri || presanaAvatarUri) opts.targetUrl = sampleImageUri || presanaAvatarUri || '';
+      if (sampleImageUri) opts.targetUrl = sampleImageUri;
       onClose();
       if (studio?.openFaceFusionWithOptions) {
         await studio.openFaceFusionWithOptions(opts);
@@ -401,7 +363,7 @@ export default function CharacterPromptBridgeModal({
                 placeholderTextColor="#64748B"
               />
 
-              {/* Reference image choice for Inpaint / Studio */}
+              {/* Reference image choice for Cloud Dream Studio */}
               <Text style={s.label}>4. அனுப்ப வேண்டிய Reference Photo</Text>
               <View style={s.chipRow}>
                 <TouchableOpacity
@@ -443,26 +405,18 @@ export default function CharacterPromptBridgeModal({
                 multiline
               />
 
-              {/* 3 Studio Launch Actions */}
+              {/* 2 Studio Launch Actions */}
               <Text style={s.label}>5. Open in Studio Tool</Text>
               <View style={s.launchCol}>
                 <TouchableOpacity style={[s.launchBtn, s.launchCloud]} onPress={launchCloudDreamStudio}>
                   <Ionicons name="cloud-outline" size={20} color="#FFF" />
                   <View style={{ flex: 1 }}>
                     <Text style={s.launchTitle}>Cloud Dream Studio</Text>
-                    <Text style={s.launchSub}>Prompt copy + reference link உடன் open ஆகும்</Text>
+                    <Text style={s.launchSub}>Prompt auto-fill + Face & Dress sample slots உடன் open ஆகும்</Text>
                   </View>
                   <Ionicons name="arrow-forward" size={18} color="#E9D5FF" />
                 </TouchableOpacity>
 
-                <TouchableOpacity style={[s.launchBtn, s.launchInpaint]} onPress={launchInpaintStudio}>
-                  <Ionicons name="brush-outline" size={20} color="#FFF" />
-                  <View style={{ flex: 1 }}>
-                    <Text style={s.launchTitle}>Inpaint Studio</Text>
-                    <Text style={s.launchSub}>தேர்ந்தெடுத்த photo canvas-ல் auto-load + prompt copy</Text>
-                  </View>
-                  <Ionicons name="arrow-forward" size={18} color="#BAE6FD" />
-                </TouchableOpacity>
 
                 <TouchableOpacity style={[s.launchBtn, s.launchSwap]} onPress={launchFaceSwap}>
                   <Ionicons name="swap-horizontal-outline" size={20} color="#FFF" />

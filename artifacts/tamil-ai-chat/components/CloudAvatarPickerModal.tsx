@@ -24,7 +24,7 @@ import {
   getCloudinaryMeta,
   getPhotoStyles,
   listCloudinaryImages,
-  uploadToCloudinary,
+  uploadToCloudinary, trackCloudinaryUpload,
   type PhotoStyleRecord,
 } from '../services/api';
 
@@ -623,6 +623,7 @@ export default function CloudAvatarPickerModal({
       if (base64Data) {
         try {
           const uploaded = await uploadToCloudinary(base64Data, 'image/jpeg', 'my-girls/avatars');
+          trackCloudinaryUpload('my-girls/avatars', uploaded.public_id, uploaded.url).catch(() => {});
           if (uploaded?.url) finalUrl = uploaded.url;
         } catch {
           // Offline fallback: permanent local file URI

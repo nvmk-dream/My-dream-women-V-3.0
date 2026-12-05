@@ -9,7 +9,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Stack, useRouter, useFocusEffect } from 'expo-router';
-import { sendMessage, pingServer, sendToLocalGemma, Message, generateImage, generateImageHuggingFace, listCloudinaryImages, listCloudinaryVideos, analyzeFile, uploadUriToCloudinary, uploadToCloudinary, setCloudinaryMeta, getCloudinaryMeta, analyzeAvatarProfile, wasCloudRestoreChecked, markCloudRestoreChecked, getPhotoStyles, getNextCharacterUrl, type PhotoStyleRecord } from '../services/api';
+import { sendMessage, pingServer, sendToLocalGemma, Message, generateImage, generateImageHuggingFace, listCloudinaryImages, listCloudinaryVideos, analyzeFile, uploadUriToCloudinary, uploadToCloudinary, trackCloudinaryUpload, setCloudinaryMeta, getCloudinaryMeta, analyzeAvatarProfile, wasCloudRestoreChecked, markCloudRestoreChecked, getPhotoStyles, getNextCharacterUrl, type PhotoStyleRecord } from '../services/api';
 import MediaImageViewer from '../components/MediaImageViewer';
 import MediaVideoPlayer from '../components/MediaVideoPlayer';
 import { requestPhotoVideoPermissionsAsync } from '../services/media-permissions';
@@ -1100,6 +1100,7 @@ export default function ChatScreen() {
         const b64 = asset.base64 ?? '';
         if (b64) {
           const uploaded = await uploadToCloudinary(b64, mime, 'my-girls/avatars');
+          trackCloudinaryUpload('my-girls/avatars', uploaded.public_id, uploaded.url).catch(() => {});
           photoUrl = uploaded.url;
         }
       } catch { /* keep local URI as fallback */ }
@@ -2577,7 +2578,7 @@ export default function ChatScreen() {
           faceDesc={persona.faceDesc || ''}
           bodyDesc={persona.bodyDesc || ''}
           attireDesc={persona.attireDesc || ''}
-          mainAvatarUri={avatarUri}
+          mainAvatarUri={avatarUri || persona.avatarPhotoUri}
           presanaAvatarUri={presanaAvatarUri}
         />
       )}

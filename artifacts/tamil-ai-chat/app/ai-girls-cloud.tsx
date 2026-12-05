@@ -305,11 +305,24 @@ type Depth = 0 | 1 | 2;
 const FOLDER_COLORS = ['#E91E63','#9C27B0','#3F51B5','#2196F3','#009688','#FF5722','#795548','#607D8B'];
 const COMMON_CHAR_ID = 'common';
 const COMMON_STYLE_ID = 'common';
+const AVATARS_CHAR_ID = 'avatars';
+const AVATARS_STYLE_ID = 'avatars';
 const COMMON_FOLDER_ITEM = { id: COMMON_CHAR_ID, name: 'Common', color: '#7C3AED', letter: 'C' };
+const AVATARS_FOLDER_ITEM = { id: AVATARS_CHAR_ID, name: 'Avatars', color: '#EC4899', letter: 'A' };
+const isFlatFolder = (charId?: string | null) =>
+  charId === COMMON_CHAR_ID || charId === AVATARS_CHAR_ID;
 const getCloudFolder = (charId: string, styleId: string) =>
-  charId === COMMON_CHAR_ID ? 'my-girls/common' : `my-girls/${charId}/${styleId}`;
+  charId === COMMON_CHAR_ID
+    ? 'my-girls/common'
+    : charId === AVATARS_CHAR_ID
+      ? 'my-girls/avatars'
+      : `my-girls/${charId}/${styleId}`;
 const getCloudCacheKey = (charId: string, styleId: string) =>
-  charId === COMMON_CHAR_ID ? 'cloud_photos_common' : `cloud_photos_${charId}_${styleId}`;
+  charId === COMMON_CHAR_ID
+    ? 'cloud_photos_common'
+    : charId === AVATARS_CHAR_ID
+      ? 'cloud_photos_avatars'
+      : `cloud_photos_${charId}_${styleId}`;
 
 export default function AIGirlsCloudScreen() {
   const router = useRouter();
@@ -923,7 +936,7 @@ export default function AIGirlsCloudScreen() {
       exitPhotoSel();
       setPhotos([]);
       setSelectedStyle(null);
-      if (selectedCharRef.current?.id === COMMON_CHAR_ID) {
+      if (isFlatFolder(selectedCharRef.current?.id)) {
         setDepth(0);
         setSelectedChar(null);
         setStylePreviewUris({});
@@ -973,12 +986,13 @@ export default function AIGirlsCloudScreen() {
   }, []); // run once on mount
 
   const selectChar = (char: typeof personas[0]) => {
-    if (char.id === COMMON_CHAR_ID) {
+    if (char.id === COMMON_CHAR_ID || char.id === AVATARS_CHAR_ID) {
+      const isAv = char.id === AVATARS_CHAR_ID;
       setSelectedChar(char);
-      setSelectedStyle({ id: COMMON_STYLE_ID, label: 'Common' });
+      setSelectedStyle({ id: isAv ? AVATARS_STYLE_ID : COMMON_STYLE_ID, label: isAv ? 'Avatars' : 'Common' });
       setStylePreviewUris({});
       setDepth(2);
-      loadPhotos(COMMON_CHAR_ID, COMMON_STYLE_ID);
+      loadPhotos(char.id, isAv ? AVATARS_STYLE_ID : COMMON_STYLE_ID);
       return;
     }
     setSelectedChar(char);
@@ -1114,7 +1128,7 @@ export default function AIGirlsCloudScreen() {
           <>
             <Text style={s.breadcrumbSep}> › </Text>
             <TouchableOpacity
-              accessibilityRole={depth === 2 && selectedChar.id !== COMMON_CHAR_ID ? 'link' : undefined}
+              accessibilityRole={depth === 2 && !isFlatFolder(selectedChar.id) ? 'link' : undefined}
               accessibilityLabel={selectedChar.name}
               disabled={depth !== 2 || selectedChar.id === COMMON_CHAR_ID}
               onPress={() => {
@@ -1123,11 +1137,11 @@ export default function AIGirlsCloudScreen() {
                 setPhotos([]);
               }}
             >
-              <Text style={[s.breadcrumbCur, depth === 2 && selectedChar.id !== COMMON_CHAR_ID && s.breadcrumbLink]}>{selectedChar.name}</Text>
+              <Text style={[s.breadcrumbCur, depth === 2 && !isFlatFolder(selectedChar.id) && s.breadcrumbLink]}>{selectedChar.name}</Text>
             </TouchableOpacity>
           </>
         )}
-        {selectedStyle && selectedChar?.id !== COMMON_CHAR_ID && (
+        {selectedStyle && !isFlatFolder(selectedChar?.id) && (
           <>
             <Text style={s.breadcrumbSep}> › </Text>
             <Text style={s.breadcrumbCur}>{selectedStyle.label}</Text>
@@ -1182,20 +1196,22 @@ export default function AIGirlsCloudScreen() {
       {renderActionBar()}
       <Text style={s.sectionLabel}>FOLDERS</Text>
       <FlatList
-        data={[COMMON_FOLDER_ITEM, ...personas]}
+        data={[COMMON_FOLDER_ITEM, AVATARS_FOLDER_ITEM, ...personas]}
         keyExtractor={p => p.id}
         renderItem={({ item }) => (
           <TouchableOpacity style={s.row} onPress={() => selectChar(item)} activeOpacity={0.7}>
             <View style={s.rowIcon}>
               {item.id === COMMON_CHAR_ID
                 ? <Ionicons name="images-outline" size={21} color="#6B46C1" />
+                : item.id === AVATARS_CHAR_ID
+                  ? <Ionicons name="person-circle-outline" size={23} color="#EC4899" />
                 : profilePhotoUris[item.id]
                   ? <Image source={{ uri: profilePhotoUris[item.id] }} style={s.profilePhoto} resizeMode="cover" />
                   : <Text style={s.rowIconTxt}>{item.letter}</Text>}
             </View>
             <Text style={s.rowName}>{item.name}</Text>
             <Ionicons name="chevron-forward" size={20} color={ct.gold} style={s.rowArrow} />
-            {item.id !== COMMON_CHAR_ID && (
+            {!isFlatFolder(item.id) && (
               <TouchableOpacity style={s.trashBtn} onPress={() => handleDeleteFolder(item.id, item.name, 'char')}>
                 <Ionicons name="trash-outline" size={20} color={ct.cyan} />
               </TouchableOpacity>
@@ -1363,6 +1379,7 @@ export default function AIGirlsCloudScreen() {
     depth === 0 ? 'My AI Girls' :
     depth === 1 ? selectedChar?.name ?? 'My AI Girls' :
     selectedChar?.id === COMMON_CHAR_ID ? 'Common' :
+    selectedChar?.id === AVATARS_CHAR_ID ? 'Avatars' :
     selectedStyle?.label ?? 'Photos';
 
   return (

@@ -80,6 +80,7 @@ export async function saveGeneratedImageToCloud(
 const CATEGORIES = [
   { key: 'all',      label: 'All',       icon: 'images-outline' },
   { key: 'ai',       label: 'AI',        icon: 'sparkles-outline' },
+  { key: 'avatars',  label: 'Avatars',   icon: 'person-circle-outline' },
   { key: 'faceswap', label: 'Face Swap', icon: 'people-outline' },
   { key: 'group',    label: 'Group',     icon: 'people-circle-outline' },
   { key: 'videos',   label: 'Videos',    icon: 'videocam-outline' },
@@ -344,17 +345,31 @@ export default function CloudStorageScreen() {
   const syncFromCloud = useCallback(async () => {
     setFetchingCloud(true);
     try {
-      const cloudImgs = await listCloudinaryImages('my-girls');
+      const [cloudImgs, avatarImgs] = await Promise.all([
+        listCloudinaryImages('my-girls'),
+        listCloudinaryImages('my-girls/avatars').catch(() => []),
+      ]);
       const local = await AsyncStorage.getItem(LOCAL_KEY);
       const localList: CloudImage[] = local ? JSON.parse(local) : [];
 
       const merged = [...localList];
+      for (const av of avatarImgs) {
+        if (!merged.some(i => i.public_id === av.public_id)) {
+          merged.push({
+            url: av.url,
+            public_id: av.public_id,
+            category: 'avatars',
+            createdAt: Date.now(),
+          });
+        }
+      }
       for (const ci of cloudImgs) {
         if (!merged.some(i => i.public_id === ci.public_id)) {
+          const isAv = ci.public_id.includes('/avatars/') || ci.public_id.startsWith('my-girls/avatars');
           merged.push({
             url: ci.url,
             public_id: ci.public_id,
-            category: 'ai',
+            category: isAv ? 'avatars' : 'ai',
             createdAt: Date.now(),
           });
         }
