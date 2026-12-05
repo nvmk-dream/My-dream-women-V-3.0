@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import * as Clipboard from 'expo-clipboard';
 import {
-  View, Text, TouchableOpacity, StyleSheet, ScrollView,
+  View, Text, TouchableOpacity, StyleSheet, FlatList, Platform,
   Image, Modal, Dimensions, ActivityIndicator,
   Alert, RefreshControl, TextInput, StatusBar, Linking,
 } from 'react-native';
@@ -9,13 +9,13 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Stack, useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as DocumentPicker from 'expo-document-picker';
-import { uploadToCloudinary, uploadUriToCloudinary, listCloudinaryImages, listCloudinaryVideos, listCloudinaryBackups, deleteFromCloudinary, trackCloudinaryUpload, getCloudinaryUsage, CloudinaryBackup, CloudinaryUsage } from '../services/api';
+import { uploadToCloudinary, uploadUriToCloudinary, listCloudinaryImages, listCloudinaryVideos, listCloudinaryBackups, deleteFromCloudinary, trackCloudinaryUpload, getCloudinaryUsage, isDisplayableCloudImage, getCloudinaryThumbUrl, CloudinaryBackup, CloudinaryUsage } from '../services/api';
 import { ALL_PERSONAS } from '../constants/personas';
 import { Ionicons } from '@expo/vector-icons';
 import { cloudTheme as ct } from '../constants/cloud-theme';
 
 const { width } = Dimensions.get('window');
-const THUMB = (width - 6) / 3;
+const THUMB = Math.floor((width - 8) / 3);
 const LOCAL_KEY = 'my_girls_cloud_images';
 const LOCAL_VIDEO_KEY = 'my_girls_cloud_videos';
 const LOCAL_ZIP_KEY = 'my_girls_cloud_zips';
@@ -91,19 +91,65 @@ const CATEGORIES = [
 const APP_ICON_KEY = 'my_girls_app_icons';
 const CLOUD_SECRETS_KEY = 'my_girls_cloud_secrets';
 
+const CloudThumbTile = React.memo(function CloudThumbTile({
+  img,
+  isSel,
+  onPress,
+  onLongPress,
+}: {
+  img: CloudImage;
+  isSel: boolean;
+  onPress: (item: CloudImage) => void;
+  onLongPress: (id: string) => void;
+}) {
+  const [useOriginal, setUseOriginal] = useState(false);
+  const uri = useOriginal ? img.url : getCloudinaryThumbUrl(img.url, 300);
+  return (
+    <TouchableOpacity
+      onPress={() => onPress(img)}
+      onLongPress={() => onLongPress(img.public_id)}
+      activeOpacity={0.85}
+      style={styles.thumbWrap}
+    >
+      <Image
+        source={{ uri }}
+        style={[styles.thumb, isSel && { opacity: 0.6 }]}
+        resizeMode="cover"
+        fadeDuration={120}
+        onError={() => {
+          if (!useOriginal) setUseOriginal(true);
+        }}
+      />
+      {isSel && (
+        <View style={styles.thumbCheck}>
+          <Ionicons name="checkmark" size={20} color={ct.text} />
+        </View>
+      )}
+    </TouchableOpacity>
+  );
+});
+
 export default function CloudStorageScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [images, setImages] = useState<CloudImage[]>([]);
   const [activeCategory, setActiveCategory] = useState('all');
   const [cloudUsage, setCloudUsage] = useState<CloudinaryUsage | null>(null);
+  const [usageError, setUsageError] = useState<string | null>(null);
   const [loadingUsage, setLoadingUsage] = useState(false);
 
   const fetchCloudUsage = useCallback(async (force: boolean = false) => {
     setLoadingUsage(true);
     try {
-      const data = await getCloudinaryUsage(force);
-      if (data) setCloudUsage(data);
+      const res = await getCloudinaryUsage(force);
+      if (res?.data) {
+        setCloudUsage(res.data);
+        setUsageError(res.data.stale && res.error ? res.error : null);
+      } else {
+        setUsageError(res?.error || 'Could not load usage');
+      }
+    } catch (e: any) {
+      setUsageError(String(e?.message || e));
     } finally {
       setLoadingUsage(false);
     }
@@ -137,7 +183,11 @@ export default function CloudStorageScreen() {
   const loadLocalImages = useCallback(async () => {
     try {
       const raw = await AsyncStorage.getItem(LOCAL_KEY);
-      const list: CloudImage[] = raw ? JSON.parse(raw) : [];
+      const parsed: CloudImage[] = raw ? JSON.parse(raw) : [];
+      const list = parsed.filter(item => isDisplayableCloudImage(item));
+      if (list.length !== parsed.length) {
+        AsyncStorage.setItem(LOCAL_KEY, JSON.stringify(list.slice(0, 300))).catch(() => {});
+      }
       setImages(list);
     } catch {}
     try {
@@ -364,9 +414,12 @@ export default function CloudStorageScreen() {
       const local = await AsyncStorage.getItem(LOCAL_KEY);
       const localList: CloudImage[] = local ? JSON.parse(local) : [];
 
-      const merged = [...localList];
+      const merged = localList.filter(item => isDisplayableCloudImage(item));
+      const seen = new Set(merged.map(i => i.public_id));
       for (const av of avatarImgs) {
-        if (!merged.some(i => i.public_id === av.public_id)) {
+        if (!isDisplayableCloudImage(av as any)) continue;
+        if (!seen.has(av.public_id)) {
+          seen.add(av.public_id);
           merged.push({
             url: av.url,
             public_id: av.public_id,
@@ -376,7 +429,9 @@ export default function CloudStorageScreen() {
         }
       }
       for (const ci of cloudImgs) {
-        if (!merged.some(i => i.public_id === ci.public_id)) {
+        if (!isDisplayableCloudImage(ci as any)) continue;
+        if (!seen.has(ci.public_id)) {
+          seen.add(ci.public_id);
           const isAv = ci.public_id.includes('/avatars/') || ci.public_id.startsWith('my-girls/avatars');
           merged.push({
             url: ci.url,
@@ -503,8 +558,25 @@ export default function CloudStorageScreen() {
         </View>
       </View>
 
-      <ScrollView
+      <FlatList
         style={styles.scroll}
+        data={
+          activeCategory !== 'videos' &&
+          activeCategory !== 'zips' &&
+          activeCategory !== 'app-icon' &&
+          !loading
+            ? filtered
+            : []
+        }
+        keyExtractor={(item) => item.public_id}
+        numColumns={3}
+        columnWrapperStyle={styles.gridRow}
+        contentContainerStyle={{ paddingBottom: 40 }}
+        initialNumToRender={18}
+        maxToRenderPerBatch={18}
+        windowSize={5}
+        updateCellsBatchingPeriod={40}
+        removeClippedSubviews={Platform.OS === 'android'}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -512,7 +584,16 @@ export default function CloudStorageScreen() {
             tintColor={ct.cyan}
           />
         }
-      >
+        renderItem={({ item }) => (
+          <CloudThumbTile
+            img={item}
+            isSel={selectedIds.has(item.public_id)}
+            onPress={(it) => (selectionMode ? toggleSelect(it.public_id) : setPreview(it))}
+            onLongPress={(id) => enterSelectionMode(id)}
+          />
+        )}
+        ListHeaderComponent={
+          <>
         {/* Live Cloudinary Usage Card */}
         <View style={styles.usageCard}>
           <View style={styles.usageHeader}>
@@ -547,12 +628,26 @@ export default function CloudStorageScreen() {
             const remaining = Math.max(0, cloudUsage.credits.limit - cloudUsage.credits.usage);
             return (
               <>
+                <View style={styles.usageGbSummaryRow}>
+                  <View style={styles.usageGbPill}>
+                    <Text style={styles.usageGbLbl}>TOTAL</Text>
+                    <Text style={styles.usageGbVal}>{cloudUsage.credits.limit.toFixed(0)} GB</Text>
+                  </View>
+                  <View style={styles.usageGbPill}>
+                    <Text style={styles.usageGbLbl}>USED</Text>
+                    <Text style={[styles.usageGbVal, { color: barColor }]}>{cloudUsage.credits.usage.toFixed(2)} GB</Text>
+                  </View>
+                  <View style={styles.usageGbPill}>
+                    <Text style={styles.usageGbLbl}>BALANCE</Text>
+                    <Text style={[styles.usageGbVal, { color: '#22C55E' }]}>{remaining.toFixed(2)} GB</Text>
+                  </View>
+                </View>
                 <View style={styles.usageBarRow}>
                   <Text style={styles.usageCreditsTxt}>
-                    {cloudUsage.credits.usage.toFixed(2)} / {cloudUsage.credits.limit} Credits
+                    {cloudUsage.credits.usage.toFixed(2)} / {cloudUsage.credits.limit} Credits (1 cr = 1 GB)
                   </Text>
                   <Text style={[styles.usagePctTxt, { color: barColor }]}>
-                    {pct.toFixed(1)}% • {remaining.toFixed(2)} left
+                    {pct.toFixed(1)}% used
                   </Text>
                 </View>
                 <View style={styles.usageTrack}>
@@ -580,7 +675,9 @@ export default function CloudStorageScreen() {
             );
           })() : (
             <Text style={styles.usageEmptyTxt}>
-              {loadingUsage ? 'Live Cloudinary usage loading...' : 'Tap refresh to load live GB & credits usage (Render server wake ஆக 30s ஆகலாம்)'}
+              {loadingUsage
+                ? 'Live Cloudinary usage loading...'
+                : `Usage load ஆகல${usageError ? ` (${usageError})` : ''} — Refresh button தட்டுங்க.`}
             </Text>
           )}
         </View>
@@ -925,31 +1022,12 @@ export default function CloudStorageScreen() {
                 <Ionicons name="search-outline" size={42} color={ct.gold} />
                 <Text style={styles.emptyText}>{activeCategory} category-ல் images இல்லை</Text>
               </View>
-            ) : (
-              <View style={styles.grid}>
-                {filtered.map(img => {
-                  const isSel = selectedIds.has(img.public_id);
-                  return (
-                    <TouchableOpacity
-                      key={img.public_id}
-                      onPress={() => selectionMode ? toggleSelect(img.public_id) : setPreview(img)}
-                      onLongPress={() => enterSelectionMode(img.public_id)}
-                      style={{ position: 'relative' }}
-                    >
-                      <Image source={{ uri: img.url }} style={[styles.thumb, isSel && { opacity: 0.6 }]} resizeMode="cover" />
-                      {isSel && (
-                        <View style={styles.thumbCheck}>
-                          <Ionicons name="checkmark" size={20} color={ct.text} />
-                        </View>
-                      )}
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            )}
+            ) : null}
           </>
         )}
-      </ScrollView>
+          </>
+        }
+      />
 
       <Modal visible={!!preview} transparent animationType="fade" onRequestClose={() => setPreview(null)}>
         {preview && (
@@ -1221,6 +1299,8 @@ const styles = StyleSheet.create({
   selBarDelete: { backgroundColor: ct.danger, borderRadius: 8, paddingHorizontal: 14, paddingVertical: 7 },
   selBarDeleteTxt: { color: ct.background, fontWeight: 'bold', fontSize: 13 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 2, paddingHorizontal: 2 },
+  gridRow: { gap: 2, paddingHorizontal: 2, marginBottom: 2 },
+  thumbWrap: { width: THUMB, height: THUMB, position: 'relative', overflow: 'hidden', backgroundColor: ct.surfaceSoft },
   thumb: { width: THUMB, height: THUMB, backgroundColor: ct.surfaceSoft },
   thumbCheck: {
     position: 'absolute', inset: 0,
@@ -1476,4 +1556,11 @@ const styles = StyleSheet.create({
   usageStatVal: { color: ct.text, fontSize: 11, fontWeight: '800' },
   usageStatLbl: { color: ct.muted, fontSize: 9, marginTop: 2 },
   usageEmptyTxt: { color: ct.muted, fontSize: 11, lineHeight: 16 },
+  usageGbSummaryRow: { flexDirection: 'row', gap: 6, marginBottom: 10 },
+  usageGbPill: {
+    flex: 1, backgroundColor: ct.surfaceSoft, borderRadius: 10, paddingVertical: 8, paddingHorizontal: 6,
+    alignItems: 'center', borderWidth: 1, borderColor: ct.goldLine,
+  },
+  usageGbLbl: { color: ct.muted, fontSize: 9, fontWeight: '700', letterSpacing: 0.5 },
+  usageGbVal: { color: ct.text, fontSize: 13, fontWeight: '800', marginTop: 2 },
 });

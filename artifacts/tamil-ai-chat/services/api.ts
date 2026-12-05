@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 // APK-ல் absolute URL வேணும் — EXPO_PUBLIC_API_URL set பண்ணுங்க
 // Web/dev-ல் empty string → relative URL (proxy works automatically)
 const REPLIT_API: string = (process.env['EXPO_PUBLIC_API_URL'] ?? '').replace(/\/$/, '');
@@ -1575,31 +1576,71 @@ export interface CloudinaryUsage {
 
 const CLOUDINARY_USAGE_CACHE_KEY = 'cloudinary_usage_cache_v1';
 
+export function isDisplayableCloudImage(item: {
+  url?: string;
+  public_id?: string;
+  resource_type?: string;
+}): boolean {
+  const url = String(item?.url || '').trim();
+  const pid = String(item?.public_id || '').trim();
+  const rt = String(item?.resource_type || '').toLowerCase();
+  if (!url || !pid) return false;
+  if (rt === 'raw' || rt === 'video') return false;
+  if (url.includes('/raw/upload/') || url.includes('/video/upload/')) return false;
+  if (pid.startsWith('my-girls/meta/') || pid.includes('/meta/track_') || pid.includes('/storage/projects/')) return false;
+  const lower = url.split('?')[0].toLowerCase();
+  if (/\.(json|zip|apk|aab|pdf|txt|csv|xml|mp4|mov|webm|mkv|avi|mp3|wav|m4a)$/.test(lower)) return false;
+  return true;
+}
+
+export function getCloudinaryThumbUrl(url: string, size: number = 300): string {
+  if (!url) return url;
+  if (!url.includes('res.cloudinary.com') || !url.includes('/image/upload/')) return url;
+  if (url.includes('/image/upload/w_') || url.includes('/image/upload/c_')) return url;
+  return url.replace(
+    '/image/upload/',
+    `/image/upload/w_${size},h_${size},c_fill,q_auto:good,f_auto/`,
+  );
+}
+
 export async function getCloudinaryUsage(
   forceRefresh: boolean = false,
-): Promise<CloudinaryUsage | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
-  try {
-    const url = `${REPLIT_API}/api/cloudinary/usage${forceRefresh ? '?refresh=1' : ''}`;
-    const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = (await res.json()) as CloudinaryUsage;
-    if (data?.ok) {
-      AsyncStorage.setItem(CLOUDINARY_USAGE_CACHE_KEY, JSON.stringify(data)).catch(() => {});
-      return data;
+): Promise<{ data: CloudinaryUsage | null; error?: string }> {
+  const base = (REPLIT_API || DEFAULT_BACKEND_URL).replace(/\/$/, '');
+  const urls = base === DEFAULT_BACKEND_URL
+    ? [base]
+    : [base, DEFAULT_BACKEND_URL];
+  let lastErr = '';
+  for (const host of urls) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    try {
+      const url = `${host}/api/cloudinary/usage${forceRefresh ? '?refresh=1' : ''}`;
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) {
+        lastErr = `HTTP ${res.status}`;
+        continue;
+      }
+      const data = (await res.json()) as CloudinaryUsage;
+      if (data?.ok) {
+        try {
+          await AsyncStorage.setItem(CLOUDINARY_USAGE_CACHE_KEY, JSON.stringify(data));
+        } catch {}
+        return { data };
+      }
+      lastErr = (data as any)?.error || 'Invalid usage response';
+    } catch (e: any) {
+      lastErr = e?.name === 'AbortError' ? 'Timeout (server waking up)' : String(e?.message || e);
+    } finally {
+      clearTimeout(timer);
     }
-  } catch (e) {
-    console.warn('[getCloudinaryUsage] live fetch failed, trying cache:', e);
-  } finally {
-    clearTimeout(timer);
   }
   try {
     const raw = await AsyncStorage.getItem(CLOUDINARY_USAGE_CACHE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as CloudinaryUsage;
-      if (parsed?.ok) return { ...parsed, stale: true };
+      if (parsed?.ok) return { data: { ...parsed, stale: true }, error: lastErr };
     }
   } catch {}
-  return null;
+  return { data: null, error: lastErr || 'Could not reach server' };
 }

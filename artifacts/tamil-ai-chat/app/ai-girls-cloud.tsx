@@ -380,8 +380,8 @@ export default function AIGirlsCloudScreen() {
   const refreshCloudUsage = useCallback(async (force: boolean = false) => {
     setLoadingUsage(true);
     try {
-      const u = await getCloudinaryUsage(force);
-      if (u) setCloudUsage(u);
+      const res = await getCloudinaryUsage(force);
+      if (res?.data) setCloudUsage(res.data);
     } finally {
       setLoadingUsage(false);
     }
@@ -1223,7 +1223,7 @@ export default function AIGirlsCloudScreen() {
             <Ionicons name="cloud-done-outline" size={15} color="#0284C7" />
             <Text style={s.usagePillTitle} numberOfLines={1}>
               {cloudUsage
-                ? `${cloudUsage.storage.gb.toFixed(2)} GB saved • ${cloudUsage.credits.usage.toFixed(1)}/${cloudUsage.credits.limit} cr (${cloudUsage.credits.usedPercent.toFixed(0)}%)`
+                ? `Total ${cloudUsage.credits.limit} GB • Used ${cloudUsage.credits.usage.toFixed(2)} GB • Bal ${Math.max(0, cloudUsage.credits.limit - cloudUsage.credits.usage).toFixed(2)} GB (${cloudUsage.credits.usedPercent.toFixed(0)}%)`
                 : loadingUsage
                   ? 'Cloud usage loading...'
                   : 'Tap to load Cloudinary GB usage'}
