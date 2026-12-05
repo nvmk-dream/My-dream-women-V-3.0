@@ -2,7 +2,7 @@ import React, { useState, useCallback } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
   Image, ActivityIndicator, ScrollView, Alert, Dimensions,
-  KeyboardAvoidingView, Platform, StatusBar, ImageBackground,
+  KeyboardAvoidingView, Platform, StatusBar, ImageBackground, Modal,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect } from 'expo-router';
@@ -11,10 +11,12 @@ import * as FileSystem from 'expo-file-system/legacy';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   generateImage,
+  imageToPrompt,
   HF_IMAGE_MODEL,
   HF_NSFW_MODELS,
 } from '../services/api';
 import { requestPhotoVideoPermissionsAsync } from '../services/media-permissions';
+import CloudAvatarPickerModal from '../components/CloudAvatarPickerModal';
 
 const BUTTERFLY_BG = require('../assets/images/pastel_butterfly_bg.png');
 
@@ -31,7 +33,7 @@ const STYLE_PRESETS = [
 
 // ── Gemini image→prompt via API server (uses GEMINI_API_KEY secret) ─────────
 async function analyzeImageWithGemini(b64: string, mime: string): Promise<string> {
-  const REPLIT_API = (process.env['EXPO_PUBLIC_API_URL'] ?? '').replace(/\/$/, '');
+  const REPLIT_API = (process.env['EXPO_PUBLIC_API_URL'] ?? '').replace(/\/$/, '') || 'https://my-dream-women-v-3-0.onrender.com';
   const res = await fetch(`${REPLIT_API}/api/image-to-prompt`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -92,6 +94,8 @@ export default function PromptImageScreen() {
   const [uploadedMime, setUploadedMime] = useState('image/jpeg');
   const [analyzedPrompt, setAnalyzedPrompt] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
+  const [showCloudPicker, setShowCloudPicker] = useState(false);
+  const [showSourceChooser, setShowSourceChooser] = useState(false);
 
   // Common
   const [hfToken, setHfToken] = useState<string | null>(null);
@@ -161,17 +165,40 @@ export default function PromptImageScreen() {
     }
   };
 
-  // Analyze image → prompt using Gemini
+  const handleCloudPicked = (uri: string, b64?: string) => {
+    setShowCloudPicker(false);
+    setUploadedUri(uri);
+    setUploadedB64(b64 || null);
+    setUploadedMime('image/jpeg');
+    setAnalyzedPrompt(null);
+    setImageUri(null);
+    setError(null);
+  };
+
+  // Analyze image → prompt using Gemini (direct device pool → backend fallback)
   const analyzeImage = async () => {
-    if (!uploadedB64) return;
+    if (!uploadedB64 && !uploadedUri) return;
     setAnalyzing(true);
     setAnalyzedPrompt(null);
     setError(null);
     try {
-      const result = await analyzeImageWithGemini(uploadedB64, uploadedMime);
+      const src = uploadedB64
+        ? `data:${uploadedMime};base64,${uploadedB64}`
+        : (uploadedUri as string);
+      const result = await imageToPrompt(src);
       setAnalyzedPrompt(result);
-    } catch (e: any) {
-      setError(e?.message || 'Image analyze ஆகல. மீண்டும் try பண்ணுங்க.');
+    } catch {
+      if (uploadedB64) {
+        try {
+          const fallbackRes = await analyzeImageWithGemini(uploadedB64, uploadedMime);
+          setAnalyzedPrompt(fallbackRes);
+          return;
+        } catch (e2: any) {
+          setError(e2?.message || 'Image analyze ஆகல. மீண்டும் try பண்ணுங்க.');
+          return;
+        }
+      }
+      setError('Image analyze ஆகல. மீண்டும் try பண்ணுங்க.');
     } finally {
       setAnalyzing(false);
     }
@@ -265,24 +292,37 @@ export default function PromptImageScreen() {
           {mode === 'image' && (
             <View>
               <Text style={s.sectionLabel}>STEP 1 — PHOTO UPLOAD</Text>
-              <TouchableOpacity style={s.uploadBox} onPress={pickImage}>
+              <View style={s.uploadBox}>
                 {uploadedUri ? (
-                  <View>
+                  <View style={{ flex: 1 }}>
                     <Image source={{ uri: uploadedUri }} style={s.uploadedImg} resizeMode="cover" />
-                    <View style={s.changeOverlay}>
-                      <Text style={s.changeTxt}>📷 Change Photo</Text>
+                    <View style={s.changeOverlayRow}>
+                      <TouchableOpacity style={s.changeChipBtn} onPress={pickImage}>
+                        <Text style={s.changeTxt}>🖼️ Gallery</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity style={[s.changeChipBtn, s.changeChipCloud]} onPress={() => setShowCloudPicker(true)}>
+                        <Text style={s.changeTxt}>☁️ Cloudinary</Text>
+                      </TouchableOpacity>
                     </View>
                   </View>
                 ) : (
                   <View style={s.uploadPlaceholder}>
                     <Text style={s.uploadIcon}>📸</Text>
-                    <Text style={s.uploadHint}>Photo Upload பண்ணுங்க</Text>
-                    <Text style={s.uploadSub}>Gallery-ல் இருந்து எந்த photo-வும் OK</Text>
+                    <Text style={s.uploadHint}>Photo Select பண்ணுங்க</Text>
+                    <Text style={s.uploadSub}>Gallery அல்லது Cloudinary folder-ல் இருந்து</Text>
+                    <View style={s.pickSourceRow}>
+                      <TouchableOpacity style={s.pickSourceBtn} onPress={pickImage} activeOpacity={0.85}>
+                        <Text style={s.pickSourceBtnTxt}>🖼️ Gallery</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity style={[s.pickSourceBtn, s.pickSourceBtnCloud]} onPress={() => setShowCloudPicker(true)} activeOpacity={0.85}>
+                        <Text style={s.pickSourceBtnCloudTxt}>☁️ Cloudinary</Text>
+                      </TouchableOpacity>
+                    </View>
                   </View>
                 )}
-              </TouchableOpacity>
+              </View>
 
-              {uploadedB64 && !analyzedPrompt && (
+              {(uploadedB64 || uploadedUri) && !analyzedPrompt && (
                 <TouchableOpacity
                   style={[s.analyzeBtn, analyzing && s.analyzeBtnOff]}
                   onPress={analyzeImage}
@@ -303,7 +343,7 @@ export default function PromptImageScreen() {
                 <View style={s.promptResult}>
                   <View style={s.promptResultHeader}>
                     <Text style={s.promptResultTitle}>✅ AI Generated Prompt</Text>
-                    <TouchableOpacity onPress={pickImage}>
+                    <TouchableOpacity onPress={() => setShowSourceChooser(true)}>
                       <Text style={s.reAnalyzeTxt}>🔄 New Photo</Text>
                     </TouchableOpacity>
                   </View>
@@ -444,6 +484,51 @@ export default function PromptImageScreen() {
 
         </ScrollView>
       </KeyboardAvoidingView>
+
+      {/* Source Chooser Modal for New Photo */}
+      <Modal
+        visible={showSourceChooser}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowSourceChooser(false)}
+      >
+        <View style={s.chooserOverlay}>
+          <View style={s.chooserCard}>
+            <Text style={s.chooserTitle}>📸 Select New Photo</Text>
+            <Text style={s.chooserSub}>எங்கிருந்து photo எடுக்க வேண்டும்?</Text>
+            <TouchableOpacity
+              style={s.chooserBtn}
+              onPress={() => {
+                setShowSourceChooser(false);
+                void pickImage();
+              }}
+            >
+              <Text style={s.chooserBtnTxt}>🖼️ Phone Gallery</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[s.chooserBtn, s.chooserBtnCloud]}
+              onPress={() => {
+                setShowSourceChooser(false);
+                setShowCloudPicker(true);
+              }}
+            >
+              <Text style={[s.chooserBtnTxt, { color: '#6D28D9' }]}>☁️ Cloudinary Folders</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={s.chooserCancel} onPress={() => setShowSourceChooser(false)}>
+              <Text style={s.chooserCancelTxt}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      <CloudAvatarPickerModal
+        visible={showCloudPicker}
+        directSelect
+        targetSlot="prompt"
+        title="☁️ Cloudinary Photo"
+        onClose={() => setShowCloudPicker(false)}
+        onApply={(res) => handleCloudPicked(res.localUri || res.url, res.base64)}
+      />
     </SafeAreaView>
   </ImageBackground>
   );
@@ -491,19 +576,57 @@ const s = StyleSheet.create({
     color: '#1E1B4B', fontSize: 14, padding: 14, height: 100, marginBottom: 16, fontWeight: '600',
   },
   uploadBox: {
-    height: 200, borderRadius: 24, overflow: 'hidden', marginBottom: 12,
+    minHeight: 210, height: 220, borderRadius: 24, overflow: 'hidden', marginBottom: 12,
     backgroundColor: 'rgba(255, 255, 255, 0.00)', borderWidth: 1.5, borderStyle: 'dashed', borderColor: 'rgba(255, 255, 255, 0.75)',
   },
   uploadedImg: { width: '100%', height: '100%' },
-  changeOverlay: {
+  changeOverlayRow: {
     position: 'absolute', bottom: 0, left: 0, right: 0,
-    backgroundColor: 'rgba(30, 27, 75, 0.65)', paddingVertical: 8, alignItems: 'center',
+    backgroundColor: 'rgba(30, 27, 75, 0.72)', paddingVertical: 8, paddingHorizontal: 12,
+    flexDirection: 'row', justifyContent: 'center', gap: 10,
   },
-  changeTxt: { color: '#fff', fontSize: 13, fontWeight: '700' },
-  uploadPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8 },
-  uploadIcon: { fontSize: 48 },
+  changeChipBtn: {
+    paddingHorizontal: 14, paddingVertical: 6, borderRadius: 16,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.45)',
+  },
+  changeChipCloud: {
+    backgroundColor: 'rgba(124, 58, 237, 0.85)', borderColor: 'rgba(221, 214, 254, 0.75)',
+  },
+  changeTxt: { color: '#fff', fontSize: 12, fontWeight: '700' },
+  uploadPlaceholder: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 16 },
+  uploadIcon: { fontSize: 40 },
   uploadHint: { color: '#1E1B4B', fontSize: 15, fontWeight: '800' },
-  uploadSub: { color: '#312E81', fontSize: 12, fontWeight: '600' },
+  uploadSub: { color: '#312E81', fontSize: 12, fontWeight: '600', textAlign: 'center' },
+  pickSourceRow: { flexDirection: 'row', gap: 10, marginTop: 8 },
+  pickSourceBtn: {
+    paddingHorizontal: 16, paddingVertical: 10, borderRadius: 18,
+    backgroundColor: 'rgba(255, 255, 255, 0.85)', borderWidth: 1, borderColor: 'rgba(30, 27, 75, 0.2)',
+  },
+  pickSourceBtnCloud: {
+    backgroundColor: '#7C3AED', borderColor: '#6D28D9',
+  },
+  pickSourceBtnTxt: { color: '#1E1B4B', fontSize: 13, fontWeight: '800' },
+  pickSourceBtnCloudTxt: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
+  chooserOverlay: {
+    flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'center', alignItems: 'center', padding: 20,
+  },
+  chooserCard: {
+    width: '100%', maxWidth: 340, backgroundColor: '#FFFFFF',
+    borderRadius: 22, padding: 20, borderWidth: 1, borderColor: '#E9D5FF',
+  },
+  chooserTitle: { fontSize: 17, fontWeight: '800', color: '#1E1B4B', marginBottom: 4 },
+  chooserSub: { fontSize: 13, color: '#6B7280', fontWeight: '600', marginBottom: 14 },
+  chooserBtn: {
+    paddingVertical: 13, paddingHorizontal: 16, borderRadius: 14,
+    backgroundColor: '#F3F4F6', marginBottom: 10, alignItems: 'center',
+  },
+  chooserBtnCloud: {
+    backgroundColor: '#FAF5FF', borderWidth: 1, borderColor: '#DDD6FE',
+  },
+  chooserBtnTxt: { fontSize: 15, fontWeight: '800', color: '#111827' },
+  chooserCancel: { paddingVertical: 10, alignItems: 'center' },
+  chooserCancelTxt: { fontSize: 14, fontWeight: '700', color: '#6B7280' },
   analyzeBtn: {
     backgroundColor: '#9333EA', borderRadius: 20, paddingVertical: 14,
     alignItems: 'center', marginBottom: 12,

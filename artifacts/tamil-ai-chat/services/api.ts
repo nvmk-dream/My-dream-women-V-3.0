@@ -205,6 +205,22 @@ export async function imageToPrompt(
   if (imageUrl.startsWith('data:')) {
     const m = imageUrl.match(/^data:([^;]+);base64,([\s\S]+)$/);
     if (m) { mime = m[1]; b64 = m[2].replace(/\s/g, ''); }
+  } else if (/^https?:\/\//i.test(imageUrl)) {
+    try {
+      const FS = await import('expo-file-system/legacy');
+      const tmp = `${FS.cacheDirectory}itp_${Date.now()}.jpg`;
+      const dl = await FS.downloadAsync(imageUrl, tmp);
+      b64 = await FS.readAsStringAsync(dl.uri, { encoding: FS.EncodingType.Base64 });
+      await FS.deleteAsync(tmp, { idempotent: true }).catch(() => {});
+    } catch {}
+  } else if (imageUrl.startsWith('file://') || imageUrl.startsWith('content://')) {
+    try {
+      const FS = await import('expo-file-system/legacy');
+      const tmp = `${FS.cacheDirectory}itp_${Date.now()}.jpg`;
+      await FS.copyAsync({ from: imageUrl, to: tmp });
+      b64 = await FS.readAsStringAsync(tmp, { encoding: FS.EncodingType.Base64 });
+      await FS.deleteAsync(tmp, { idempotent: true }).catch(() => {});
+    } catch {}
   }
   if (!b64) throw new Error('Image data missing');
 

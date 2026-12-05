@@ -32,6 +32,7 @@ import {
 } from '../services/native-notifications';
 import { uploadToCloudinary, imageToPrompt, createCloudinaryFolder, getCloudinaryMeta, getPhotoStyles, setCloudinaryMeta, flushPendingTracks, flushPendingMeta, wasCloudRestoreChecked, markCloudRestoreChecked, type PhotoStyleRecord } from '../services/api';
 import { requestPhotoVideoPermissionsAsync } from '../services/media-permissions';
+import CloudAvatarPickerModal from '../components/CloudAvatarPickerModal';
 import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 
@@ -158,6 +159,8 @@ export default function AIGirlsScreen() {
   const [scriptImageUri, setScriptImageUri] = useState<string | null>(null);
   const [scriptCopied, setScriptCopied] = useState(false);
   const [scriptModelUsed, setScriptModelUsed] = useState('');
+  const [showScriptSourceSheet, setShowScriptSourceSheet] = useState(false);
+  const [showScriptCloudPicker, setShowScriptCloudPicker] = useState(false);
 
   const loadPhotoStyles = useCallback(async () => {
     try { setPhotoStyles(await getPhotoStyles()); } catch { setPhotoStyles([]); }
@@ -767,39 +770,64 @@ AsyncStorage-ல் save ஆச்சு!`
 
   const closeScriptModal = () => {
     setShowScriptModal(false);
+    setScriptImageUri(null);
     if (launch === 'image-to-script') router.back();
   };
 
-  // ── Photo to Script (Gemini key direct → All 13 Gemini keys auto-retry) ──
-  const handlePhotoToScript = async () => {
+  const cancelScriptSourceSheet = () => {
+    setShowScriptSourceSheet(false);
+    if (scriptImageUri) {
+      setShowScriptModal(true);
+    } else if (launch === 'image-to-script') {
+      router.back();
+    }
+  };
+
+  // ── Photo to Script (Gallery OR Cloudinary Folder → Gemini / HF) ──
+  const handlePhotoToScript = () => {
+    setShowScriptModal(false);
+    setShowScriptSourceSheet(true);
+  };
+
+  const pickGalleryForScript = async () => {
+    setShowScriptSourceSheet(false);
     const perm = await requestPhotoVideoPermissionsAsync();
     if (!perm.granted) {
-      if (launch === 'image-to-script') {
+      if (launch === 'image-to-script' && !scriptImageUri) {
         Alert.alert('Permission வேணும்', 'Photos access allow பண்ணுங்க', [
           { text: 'சரி', onPress: () => router.back() },
         ]);
       } else {
         Alert.alert('Permission வேணும்', 'Photos access allow பண்ணுங்க');
+        if (scriptImageUri) setShowScriptModal(true);
       }
       return;
     }
     const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsEditing: false, quality: 0.8, base64: true });
     if (res.canceled || !res.assets[0]) {
-      if (launch === 'image-to-script') router.back();
+      if (scriptImageUri) {
+        setShowScriptModal(true);
+      } else if (launch === 'image-to-script') {
+        router.back();
+      }
       return;
     }
     const pickedAsset = res.assets[0];
-    setScriptImageUri(pickedAsset.uri);
+    await runScriptFromPickedImage(pickedAsset.uri, pickedAsset.base64 ?? undefined);
+  };
+
+  const runScriptFromPickedImage = async (uri: string, initialBase64?: string) => {
+    setScriptImageUri(uri);
     setScriptText('');
     setScriptModelUsed('');
     setScriptCopied(false);
     setShowScriptModal(true);
     setScriptLoading(true);
     try {
-      let base64 = pickedAsset.base64 ?? '';
+      let base64 = initialBase64 ?? '';
       if (!base64) {
         const tempUri = FileSystem.cacheDirectory + `script_${Date.now()}.jpg`;
-        await FileSystem.copyAsync({ from: pickedAsset.uri, to: tempUri });
+        await FileSystem.copyAsync({ from: uri, to: tempUri });
         base64 = await FileSystem.readAsStringAsync(tempUri, { encoding: FileSystem.EncodingType.Base64 });
         await FileSystem.deleteAsync(tempUri, { idempotent: true });
       }
@@ -929,8 +957,8 @@ Then write these prompts:
   useEffect(() => {
     if (launch !== 'image-to-script' || launchHandledRef.current === launch) return;
     launchHandledRef.current = launch;
-    void handlePhotoToScript();
-  }, [launch, handlePhotoToScript]);
+    handlePhotoToScript();
+  }, [launch]);
 
   // When launched from Home Screen "AI Characters" card, open Add Character modal immediately
   useEffect(() => {
@@ -1457,6 +1485,69 @@ Then write these prompts:
 
         </SafeAreaView>
       </Modal>
+
+      {/* ── Photo to Script Source Chooser (Gallery vs Cloudinary Folders) ── */}
+      <Modal
+        visible={showScriptSourceSheet}
+        transparent
+        animationType="fade"
+        onRequestClose={cancelScriptSourceSheet}
+      >
+        <View style={s.overlay}>
+          <View style={s.scriptSourceCard}>
+            <Text style={s.scriptSourceTitle}>📸 Image to Script</Text>
+            <Text style={s.scriptSourceSub}>எங்கிருந்து photo select செய்ய வேண்டும்?</Text>
+
+            <TouchableOpacity
+              style={s.scriptSourceOption}
+              activeOpacity={0.85}
+              onPress={pickGalleryForScript}
+            >
+              <Text style={s.scriptSourceIcon}>🖼️</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={s.scriptSourceOptTitle}>Phone Gallery</Text>
+                <Text style={s.scriptSourceOptSub}>Device photos-ல் இருந்து எடுக்க</Text>
+              </View>
+              <Text style={s.folderArrow}>›</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[s.scriptSourceOption, { borderColor: '#C4B5FD', backgroundColor: '#FAF5FF' }]}
+              activeOpacity={0.85}
+              onPress={() => {
+                setShowScriptSourceSheet(false);
+                setShowScriptCloudPicker(true);
+              }}
+            >
+              <Text style={s.scriptSourceIcon}>☁️</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={[s.scriptSourceOptTitle, { color: '#6D28D9' }]}>Cloudinary Folders</Text>
+                <Text style={s.scriptSourceOptSub}>Common / Character / Style folders</Text>
+              </View>
+              <Text style={[s.folderArrow, { color: '#7C3AED' }]}>›</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={s.scriptSourceCancelBtn} onPress={cancelScriptSourceSheet}>
+              <Text style={s.scriptSourceCancelTxt}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      <CloudAvatarPickerModal
+        visible={showScriptCloudPicker}
+        directSelect
+        targetSlot="prompt"
+        title="☁️ Cloudinary Photo"
+        onClose={() => {
+          setShowScriptCloudPicker(false);
+          setShowScriptSourceSheet(true);
+        }}
+        onApply={(res) => {
+          setShowScriptCloudPicker(false);
+          void runScriptFromPickedImage(res.localUri || res.url, res.base64);
+        }}
+      />
 
       {/* ── Photo Folder Modal ── */}
 
@@ -2000,6 +2091,25 @@ const s = StyleSheet.create({
     paddingVertical: 12, alignItems: 'center',
   },
   scriptRetryTxt: { color: '#9ca3af', fontSize: 14, fontWeight: '600' },
+  scriptSourceCard: {
+    backgroundColor: '#FFFFFF', borderRadius: 24, padding: 20, width: '88%',
+    borderWidth: 1, borderColor: '#E9D5FF',
+  },
+  scriptSourceTitle: { fontSize: 18, fontWeight: '800', color: '#1E1B4B', marginBottom: 4 },
+  scriptSourceSub: { fontSize: 13, color: '#6B7280', marginBottom: 16, fontWeight: '600' },
+  scriptSourceOption: {
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    padding: 14, borderRadius: 16, borderWidth: 1.5, borderColor: '#E5E7EB',
+    backgroundColor: '#F9FAFB', marginBottom: 10,
+  },
+  scriptSourceIcon: { fontSize: 24 },
+  scriptSourceOptTitle: { fontSize: 15, fontWeight: '800', color: '#111827' },
+  scriptSourceOptSub: { fontSize: 12, color: '#6B7280', marginTop: 2, fontWeight: '600' },
+  scriptSourceCancelBtn: {
+    marginTop: 4, paddingVertical: 12, borderRadius: 14, alignItems: 'center',
+    backgroundColor: '#F3F4F6',
+  },
+  scriptSourceCancelTxt: { fontSize: 14, fontWeight: '700', color: '#4B5563' },
 
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center' },
 

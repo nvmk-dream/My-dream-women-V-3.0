@@ -67,10 +67,11 @@ interface CloudAvatarPickerModalProps {
   visible: boolean;
   title?: string;
   initialCharId?: string;
-  targetSlot: 'main' | 'normal' | 'presana' | 'attire' | 'sample';
+  targetSlot: 'main' | 'normal' | 'presana' | 'attire' | 'sample' | 'prompt';
+  directSelect?: boolean;
   onClose: () => void;
   onApply: (result: SavedCloudAvatarResult) => void;
-  onFallbackPasteUrl?: (slot: 'main' | 'normal' | 'presana' | 'attire' | 'sample') => void;
+  onFallbackPasteUrl?: (slot: 'main' | 'normal' | 'presana' | 'attire' | 'sample' | 'prompt') => void;
 }
 
 const InpaintNativeBridge = NativeModules.InpaintStudio as
@@ -141,6 +142,7 @@ export default function CloudAvatarPickerModal({
   title = '☁️ Cloud Photo Select',
   initialCharId,
   targetSlot,
+  directSelect = false,
   onClose,
   onApply,
   onFallbackPasteUrl,
@@ -161,6 +163,7 @@ export default function CloudAvatarPickerModal({
   // Photos
   const [photos, setPhotos] = useState<CloudPhotoItem[]>([]);
   const [loadingPhotos, setLoadingPhotos] = useState(false);
+  const [selectingPhoto, setSelectingPhoto] = useState(false);
 
   // Cropper state
   const [localCropUri, setLocalCropUri] = useState<string | null>(null);
@@ -364,6 +367,7 @@ export default function CloudAvatarPickerModal({
     setZoom(1);
     setPan({ x: 0, y: 0 });
     setSavedResult(null);
+    setSelectingPhoto(false);
 
     let active = true;
     const init = async () => {
@@ -453,18 +457,20 @@ export default function CloudAvatarPickerModal({
     }
   };
 
-  const loadPhotosFor = async (charId: string, styleId: string) => {
+  const loadPhotosFor = async (charId: string, styleId: string, forceRefresh = false) => {
     setLoadingPhotos(true);
-    setPhotos([]);
+    if (!forceRefresh) setPhotos([]);
     try {
       const key = getCloudCacheKey(charId, styleId);
-      const cachedRaw = await AsyncStorage.getItem(key);
-      const local = normalizePhotos(cachedRaw ? JSON.parse(cachedRaw) : []);
-      if (local.length > 0) setPhotos(local);
+      if (!forceRefresh) {
+        const cachedRaw = await AsyncStorage.getItem(key);
+        const local = normalizePhotos(cachedRaw ? JSON.parse(cachedRaw) : []);
+        if (local.length > 0) setPhotos(local);
+      }
 
       try {
         const remote = normalizePhotos(await listCloudinaryImages(getCloudFolder(charId, styleId)));
-        if (remote.length > 0) {
+        if (remote.length > 0 || forceRefresh) {
           setPhotos(remote);
           await AsyncStorage.setItem(key, JSON.stringify(remote)).catch(() => {});
         }
@@ -472,6 +478,50 @@ export default function CloudAvatarPickerModal({
     } finally {
       setLoadingPhotos(false);
     }
+  };
+
+  const handleDirectSelectPhoto = async (photo: CloudPhotoItem) => {
+    if (selectingPhoto) return;
+    setSelectingPhoto(true);
+    try {
+      const tmpUri = `${FileSystem.cacheDirectory}cloud_pick_${Date.now()}.jpg`;
+      const dl = await FileSystem.downloadAsync(photo.url, tmpUri);
+      const b64 = await FileSystem.readAsStringAsync(dl.uri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      onApply({
+        url: photo.url,
+        localUri: dl.uri,
+        base64: b64,
+      });
+    } catch (e: any) {
+      Alert.alert('Load Failed', `Photo download ஆகவில்லை: ${String(e?.message ?? e).slice(0, 120)}`);
+    } finally {
+      setSelectingPhoto(false);
+    }
+  };
+
+  const handleSyncRefresh = async () => {
+    if (step === 'photos' && selectedChar && selectedStyle) {
+      await loadPhotosFor(selectedChar.id, selectedStyle.id, true);
+      return;
+    }
+    if (step === 'style' && selectedChar) {
+      await loadStyleFoldersForChar(selectedChar);
+      return;
+    }
+    try {
+      const localRaw = await AsyncStorage.getItem(CUSTOM_CHARS_KEY).catch(() => null);
+      const localList: CharFolderItem[] = localRaw ? JSON.parse(localRaw) : [];
+      const cloudChars = await getCloudinaryMeta('custom_chars');
+      const merged = [...localList];
+      if (Array.isArray(cloudChars)) {
+        for (const cc of cloudChars as CharFolderItem[]) {
+          if (!merged.some(c => c.id === cc.id)) merged.push(cc);
+        }
+      }
+      setCustomChars(merged);
+    } catch {}
   };
 
   const openCropperForPhoto = async (photo: CloudPhotoItem) => {
@@ -617,13 +667,14 @@ export default function CloudAvatarPickerModal({
     onClose();
   };
 
+  const totalStepsLabel = directSelect ? '3' : '4';
   const stepSubtitle =
     step === 'char'
-      ? 'Step 1/4 · Character Folder Select'
+      ? `Step 1/${totalStepsLabel} · Character Folder Select`
       : step === 'style'
-      ? `Step 2/4 · ${selectedChar?.name ?? ''} → Photo Style Folder`
+      ? `Step 2/${totalStepsLabel} · ${selectedChar?.name ?? ''} → Photo Style Folder`
       : step === 'photos'
-      ? `Step 3/4 · ${selectedChar?.name ?? ''} / ${selectedStyle?.label ?? ''} · Select Image`
+      ? `Step 3/${totalStepsLabel} · ${selectedChar?.name ?? ''} / ${selectedStyle?.label ?? ''} · ${directSelect ? 'Tap Image to Select' : 'Select Image'}`
       : 'Step 4/4 · Crop Image → Save → Apply';
 
   const renderedPreviewStyle = useMemo(() => {
@@ -674,14 +725,20 @@ export default function CloudAvatarPickerModal({
               <Text style={s.urlChipTxt}>URL</Text>
             </TouchableOpacity>
           ) : (
-            <View style={{ width: 40 }} />
+            <TouchableOpacity
+              onPress={handleSyncRefresh}
+              disabled={loadingPhotos || loadingStyles || selectingPhoto}
+              style={s.urlChipBtn}
+            >
+              <Text style={s.urlChipTxt}>Sync</Text>
+            </TouchableOpacity>
           )}
         </View>
 
         {/* Flow Indicator */}
         <View style={s.flowBar}>
-          {(['char', 'style', 'photos', 'crop'] as Step[]).map((st, idx) => {
-            const labels = ['Character', 'Style', 'Image', 'Crop'];
+          {(directSelect ? (['char', 'style', 'photos'] as Step[]) : (['char', 'style', 'photos', 'crop'] as Step[])).map((st, idx, arr) => {
+            const labels = directSelect ? ['Character', 'Style', 'Image'] : ['Character', 'Style', 'Image', 'Crop'];
             const active = step === st;
             const done =
               (st === 'char' && step !== 'char') ||
@@ -694,7 +751,7 @@ export default function CloudAvatarPickerModal({
                     {done ? `✓ ${labels[idx]}` : labels[idx]}
                   </Text>
                 </View>
-                {idx < 3 && <Text style={s.flowArrow}>›</Text>}
+                {idx < arr.length - 1 && <Text style={s.flowArrow}>›</Text>}
               </React.Fragment>
             );
           })}
@@ -812,7 +869,8 @@ export default function CloudAvatarPickerModal({
               renderItem={({ item }) => (
                 <TouchableOpacity
                   style={s.photoTile}
-                  onPress={() => openCropperForPhoto(item)}
+                  disabled={selectingPhoto}
+                  onPress={() => directSelect ? handleDirectSelectPhoto(item) : openCropperForPhoto(item)}
                   activeOpacity={0.85}
                 >
                   <Image source={{ uri: item.thumbnailUrl || item.url }} style={s.photoTileImg} />
@@ -820,6 +878,15 @@ export default function CloudAvatarPickerModal({
               )}
             />
           )
+        )}
+
+        {selectingPhoto && (
+          <View style={s.selectingOverlay}>
+            <View style={s.selectingCard}>
+              <ActivityIndicator size="large" color="#7C3AED" />
+              <Text style={s.loadingTxt}>Cloud photo எடுக்கிறது...</Text>
+            </View>
+          </View>
         )}
 
         {/* Step 4: Crop Image -> Save -> Apply */}
@@ -1372,5 +1439,19 @@ const s = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 15,
     fontWeight: '800',
+  },
+  selectingOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  selectingCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    paddingHorizontal: 28,
+    paddingVertical: 22,
+    alignItems: 'center',
+    elevation: 6,
   },
 });
