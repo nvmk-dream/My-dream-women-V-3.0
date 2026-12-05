@@ -1148,7 +1148,7 @@ export default function AIGirlsCloudScreen() {
             <TouchableOpacity
               accessibilityRole={depth === 2 && !isFlatFolder(selectedChar.id) ? 'link' : undefined}
               accessibilityLabel={selectedChar.name}
-              disabled={depth !== 2 || selectedChar.id === COMMON_CHAR_ID}
+              disabled={depth !== 2 || isFlatFolder(selectedChar.id)}
               onPress={() => {
                 setDepth(1);
                 setSelectedStyle(null);

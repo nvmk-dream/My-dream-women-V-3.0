@@ -32,6 +32,8 @@ const CUSTOM_CHARS_KEY = 'cloud_custom_chars';
 const CLOUDINARY_CLOUD = 'dazmrxsyc';
 const COMMON_CHAR_ID = 'common';
 const COMMON_STYLE_ID = 'common';
+const AVATARS_CHAR_ID = 'avatars';
+const AVATARS_STYLE_ID = 'avatars';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const PHOTO_COL = 3;
@@ -132,10 +134,18 @@ function normalizePhotos(raw: unknown): CloudPhotoItem[] {
 }
 
 const getCloudFolder = (charId: string, styleId: string) =>
-  charId === COMMON_CHAR_ID ? 'my-girls/common' : `my-girls/${charId}/${styleId}`;
+  charId === COMMON_CHAR_ID
+    ? 'my-girls/common'
+    : charId === AVATARS_CHAR_ID
+      ? 'my-girls/avatars'
+      : `my-girls/${charId}/${styleId}`;
 
 const getCloudCacheKey = (charId: string, styleId: string) =>
-  charId === COMMON_CHAR_ID ? 'cloud_photos_common' : `cloud_photos_${charId}_${styleId}`;
+  charId === COMMON_CHAR_ID
+    ? 'cloud_photos_common'
+    : charId === AVATARS_CHAR_ID
+      ? 'cloud_photos_avatars'
+      : `cloud_photos_${charId}_${styleId}`;
 
 export default function CloudAvatarPickerModal({
   visible,
@@ -206,6 +216,7 @@ export default function CloudAvatarPickerModal({
   const allCharFolders: CharFolderItem[] = useMemo(
     () => [
       { id: COMMON_CHAR_ID, name: 'Common', color: '#7C3AED', letter: 'C', isCommon: true },
+      { id: AVATARS_CHAR_ID, name: 'Avatars', color: '#EC4899', letter: 'A', isCommon: true },
       ...basePersonas,
       ...customChars,
     ],
@@ -416,11 +427,12 @@ export default function CloudAvatarPickerModal({
   const loadStyleFoldersForChar = async (charItem: CharFolderItem) => {
     setSelectedChar(charItem);
     setStylePreviews({});
-    if (charItem.isCommon || charItem.id === COMMON_CHAR_ID) {
-      const commonStyle = { id: COMMON_STYLE_ID, label: 'Common' };
-      setSelectedStyle(commonStyle);
+    if (charItem.isCommon || charItem.id === COMMON_CHAR_ID || charItem.id === AVATARS_CHAR_ID) {
+      const isAv = charItem.id === AVATARS_CHAR_ID;
+      const flatStyle = { id: isAv ? AVATARS_STYLE_ID : COMMON_STYLE_ID, label: isAv ? 'Avatars' : 'Common' };
+      setSelectedStyle(flatStyle);
       setStep('photos');
-      void loadPhotosFor(charItem.id, commonStyle.id);
+      void loadPhotosFor(charItem.id, flatStyle.id);
       return;
     }
 
@@ -784,7 +796,7 @@ export default function CloudAvatarPickerModal({
                     )}
                   </View>
                   <Text style={s.folderName} numberOfLines={1}>{item.name}</Text>
-                  <Text style={s.folderSub}>{item.isCommon ? 'Shared photos' : 'Tap to open styles'}</Text>
+                  <Text style={s.folderSub}>{item.id === AVATARS_CHAR_ID ? 'Saved avatars' : item.isCommon ? 'Shared photos' : 'Tap to open styles'}</Text>
                   {isCurrent && (
                     <View style={s.currentBadge}>
                       <Text style={s.currentBadgeTxt}>Current</Text>
