@@ -193,6 +193,67 @@ async function ensurePreset() {
 
 ensurePreset().catch(() => {/* silent */});
 
+let usageCache: { data: any; expiresAt: number } | null = null;
+const USAGE_CACHE_TTL_MS = 2 * 60 * 1000;
+
+router.get("/cloudinary/usage", async (req, res) => {
+  try {
+    const forceRefresh = req.query["refresh"] === "1";
+    if (!forceRefresh && usageCache && usageCache.expiresAt > Date.now()) {
+      res.json({ ...usageCache.data, cached: true });
+      return;
+    }
+    const cl = cfg();
+    const raw: any = await cl.api.usage();
+    const BYTES_PER_GB = 1024 * 1024 * 1024;
+    const storageBytes = Number(raw?.storage?.usage ?? 0);
+    const bandwidthBytes = Number(raw?.bandwidth?.usage ?? 0);
+    const transformsCount = Number(raw?.transformations?.usage ?? 0);
+    const storageCredits = Number(raw?.storage?.credits_usage ?? storageBytes / BYTES_PER_GB);
+    const bandwidthCredits = Number(raw?.bandwidth?.credits_usage ?? bandwidthBytes / BYTES_PER_GB);
+    const transformsCredits = Number(raw?.transformations?.credits_usage ?? transformsCount / 1000);
+    const creditsLimit = Number(raw?.credits?.limit ?? 25) || 25;
+    const creditsUsage = Number(
+      raw?.credits?.usage ?? (storageCredits + bandwidthCredits + transformsCredits),
+    );
+    const usedPercent = Number(
+      raw?.credits?.used_percent ?? Math.min(100, (creditsUsage / creditsLimit) * 100),
+    );
+    const payload = {
+      ok: true,
+      plan: String(raw?.plan || "Free"),
+      lastUpdated: String(raw?.last_updated || new Date().toISOString()),
+      credits: {
+        usage: Number(creditsUsage.toFixed(2)),
+        limit: Number(creditsLimit.toFixed(2)),
+        usedPercent: Number(usedPercent.toFixed(1)),
+      },
+      storage: {
+        bytes: storageBytes,
+        gb: Number((storageBytes / BYTES_PER_GB).toFixed(2)),
+        creditsUsage: Number(storageCredits.toFixed(2)),
+      },
+      bandwidth: {
+        bytes: bandwidthBytes,
+        gb: Number((bandwidthBytes / BYTES_PER_GB).toFixed(2)),
+        creditsUsage: Number(bandwidthCredits.toFixed(2)),
+      },
+      transformations: {
+        usage: Math.round(transformsCount),
+        creditsUsage: Number(transformsCredits.toFixed(2)),
+      },
+      resources: Number(raw?.resources ?? raw?.objects?.usage ?? 0),
+      derivedResources: Number(raw?.derived_resources ?? 0),
+      fetchedAt: Date.now(),
+    };
+    usageCache = { data: payload, expiresAt: Date.now() + USAGE_CACHE_TTL_MS };
+    res.json({ ...payload, cached: false });
+  } catch (err: any) {
+    const msg = err?.message || err?.error?.message || "Failed to fetch Cloudinary usage";
+    res.status(500).json({ ok: false, error: msg });
+  }
+});
+
 router.get("/cloudinary/config", async (_req, res) => {
   await ensurePreset();
   res.json({

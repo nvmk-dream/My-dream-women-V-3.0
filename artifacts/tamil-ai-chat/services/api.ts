@@ -1556,3 +1556,50 @@ export async function deleteCustomStyleFolder(
     return { ok: false };
   }
 }
+
+
+export interface CloudinaryUsage {
+  ok: boolean;
+  plan: string;
+  lastUpdated: string;
+  credits: { usage: number; limit: number; usedPercent: number };
+  storage: { bytes: number; gb: number; creditsUsage: number };
+  bandwidth: { bytes: number; gb: number; creditsUsage: number };
+  transformations: { usage: number; creditsUsage: number };
+  resources: number;
+  derivedResources?: number;
+  fetchedAt: number;
+  cached?: boolean;
+  stale?: boolean;
+}
+
+const CLOUDINARY_USAGE_CACHE_KEY = 'cloudinary_usage_cache_v1';
+
+export async function getCloudinaryUsage(
+  forceRefresh: boolean = false,
+): Promise<CloudinaryUsage | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const url = `${REPLIT_API}/api/cloudinary/usage${forceRefresh ? '?refresh=1' : ''}`;
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = (await res.json()) as CloudinaryUsage;
+    if (data?.ok) {
+      AsyncStorage.setItem(CLOUDINARY_USAGE_CACHE_KEY, JSON.stringify(data)).catch(() => {});
+      return data;
+    }
+  } catch (e) {
+    console.warn('[getCloudinaryUsage] live fetch failed, trying cache:', e);
+  } finally {
+    clearTimeout(timer);
+  }
+  try {
+    const raw = await AsyncStorage.getItem(CLOUDINARY_USAGE_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as CloudinaryUsage;
+      if (parsed?.ok) return { ...parsed, stale: true };
+    }
+  } catch {}
+  return null;
+}

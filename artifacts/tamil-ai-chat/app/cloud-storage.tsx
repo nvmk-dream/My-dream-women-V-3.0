@@ -9,7 +9,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Stack, useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as DocumentPicker from 'expo-document-picker';
-import { uploadToCloudinary, uploadUriToCloudinary, listCloudinaryImages, listCloudinaryVideos, listCloudinaryBackups, deleteFromCloudinary, trackCloudinaryUpload, CloudinaryBackup } from '../services/api';
+import { uploadToCloudinary, uploadUriToCloudinary, listCloudinaryImages, listCloudinaryVideos, listCloudinaryBackups, deleteFromCloudinary, trackCloudinaryUpload, getCloudinaryUsage, CloudinaryBackup, CloudinaryUsage } from '../services/api';
 import { ALL_PERSONAS } from '../constants/personas';
 import { Ionicons } from '@expo/vector-icons';
 import { cloudTheme as ct } from '../constants/cloud-theme';
@@ -96,6 +96,18 @@ export default function CloudStorageScreen() {
   const insets = useSafeAreaInsets();
   const [images, setImages] = useState<CloudImage[]>([]);
   const [activeCategory, setActiveCategory] = useState('all');
+  const [cloudUsage, setCloudUsage] = useState<CloudinaryUsage | null>(null);
+  const [loadingUsage, setLoadingUsage] = useState(false);
+
+  const fetchCloudUsage = useCallback(async (force: boolean = false) => {
+    setLoadingUsage(true);
+    try {
+      const data = await getCloudinaryUsage(force);
+      if (data) setCloudUsage(data);
+    } finally {
+      setLoadingUsage(false);
+    }
+  }, []);
   const [preview, setPreview] = useState<CloudImage | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -399,6 +411,7 @@ export default function CloudStorageScreen() {
 
   useEffect(() => {
     loadLocalImages();
+    fetchCloudUsage(false);
   }, []);
 
   const filtered = activeCategory === 'all'
@@ -495,11 +508,83 @@ export default function CloudStorageScreen() {
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={() => { setRefreshing(true); loadLocalImages(); }}
+            onRefresh={() => { setRefreshing(true); loadLocalImages(); fetchCloudUsage(true); }}
             tintColor={ct.cyan}
           />
         }
       >
+        {/* Live Cloudinary Usage Card */}
+        <View style={styles.usageCard}>
+          <View style={styles.usageHeader}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Ionicons name="speedometer-outline" size={18} color={ct.cyan} />
+              <Text style={styles.usageTitle}>Cloudinary Usage</Text>
+              {cloudUsage && (
+                <View style={styles.usagePlanBadge}>
+                  <Text style={styles.usagePlanTxt}>{cloudUsage.plan}</Text>
+                </View>
+              )}
+              {cloudUsage?.stale && (
+                <Text style={styles.usageStaleTxt}>(cached)</Text>
+              )}
+            </View>
+            <TouchableOpacity
+              onPress={() => fetchCloudUsage(true)}
+              disabled={loadingUsage}
+              style={styles.usageRefreshBtn}
+              accessibilityLabel="Refresh Cloudinary Usage"
+            >
+              {loadingUsage ? (
+                <ActivityIndicator size="small" color={ct.cyan} />
+              ) : (
+                <Ionicons name="refresh-outline" size={16} color={ct.cyan} />
+              )}
+            </TouchableOpacity>
+          </View>
+          {cloudUsage ? (() => {
+            const pct = Math.max(0, Math.min(100, cloudUsage.credits.usedPercent));
+            const barColor = pct >= 90 ? '#EF4444' : pct >= 70 ? ct.gold : ct.cyan;
+            const remaining = Math.max(0, cloudUsage.credits.limit - cloudUsage.credits.usage);
+            return (
+              <>
+                <View style={styles.usageBarRow}>
+                  <Text style={styles.usageCreditsTxt}>
+                    {cloudUsage.credits.usage.toFixed(2)} / {cloudUsage.credits.limit} Credits
+                  </Text>
+                  <Text style={[styles.usagePctTxt, { color: barColor }]}>
+                    {pct.toFixed(1)}% • {remaining.toFixed(2)} left
+                  </Text>
+                </View>
+                <View style={styles.usageTrack}>
+                  <View style={[styles.usageFill, { width: `${Math.max(pct, pct > 0 ? 2 : 0)}%`, backgroundColor: barColor }]} />
+                </View>
+                <View style={styles.usageStatsRow}>
+                  <View style={styles.usageStatBox}>
+                    <Text style={styles.usageStatVal}>{cloudUsage.storage.gb.toFixed(2)} GB</Text>
+                    <Text style={styles.usageStatLbl}>Storage</Text>
+                  </View>
+                  <View style={styles.usageStatBox}>
+                    <Text style={styles.usageStatVal}>{cloudUsage.bandwidth.gb.toFixed(2)} GB</Text>
+                    <Text style={styles.usageStatLbl}>Bandwidth</Text>
+                  </View>
+                  <View style={styles.usageStatBox}>
+                    <Text style={styles.usageStatVal}>{cloudUsage.transformations.usage.toLocaleString()}</Text>
+                    <Text style={styles.usageStatLbl}>Transforms</Text>
+                  </View>
+                  <View style={styles.usageStatBox}>
+                    <Text style={styles.usageStatVal}>{cloudUsage.resources.toLocaleString()}</Text>
+                    <Text style={styles.usageStatLbl}>Files</Text>
+                  </View>
+                </View>
+              </>
+            );
+          })() : (
+            <Text style={styles.usageEmptyTxt}>
+              {loadingUsage ? 'Live Cloudinary usage loading...' : 'Tap refresh to load live GB & credits usage (Render server wake ஆக 30s ஆகலாம்)'}
+            </Text>
+          )}
+        </View>
+
         {/* Cloud Secrets Card */}
         <View style={styles.secretsCard}>
           <View style={styles.secretsCardHeader}>
@@ -1356,4 +1441,39 @@ const styles = StyleSheet.create({
   videoBadgeTxt: { color: ct.text, fontSize: 9, fontWeight: 'bold' },
   characterName: { color: ct.text, fontSize: 10, fontWeight: '700', textAlign: 'center', marginBottom: 3 },
   characterVideoCount: { color: ct.muted, fontSize: 9, textAlign: 'center' },
+  usageCard: {
+    backgroundColor: ct.surfaceRaised, borderRadius: 16, padding: 14,
+    marginBottom: 14, borderWidth: 1, borderColor: ct.line,
+  },
+  usageHeader: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10,
+  },
+  usageTitle: { color: ct.text, fontSize: 14, fontWeight: '800' },
+  usagePlanBadge: {
+    backgroundColor: ct.surfaceSoft, borderRadius: 8, paddingHorizontal: 7, paddingVertical: 2,
+    borderWidth: 1, borderColor: ct.goldLine,
+  },
+  usagePlanTxt: { color: ct.gold, fontSize: 10, fontWeight: '700' },
+  usageStaleTxt: { color: ct.muted, fontSize: 10 },
+  usageRefreshBtn: {
+    width: 30, height: 30, borderRadius: 15, backgroundColor: ct.surfaceSoft,
+    alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: ct.line,
+  },
+  usageBarRow: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6,
+  },
+  usageCreditsTxt: { color: ct.text, fontSize: 12, fontWeight: '700' },
+  usagePctTxt: { fontSize: 11, fontWeight: '700' },
+  usageTrack: {
+    height: 9, borderRadius: 6, backgroundColor: ct.surfaceSoft, overflow: 'hidden', marginBottom: 10,
+  },
+  usageFill: { height: '100%', borderRadius: 6 },
+  usageStatsRow: { flexDirection: 'row', gap: 6 },
+  usageStatBox: {
+    flex: 1, backgroundColor: ct.surfaceSoft, borderRadius: 10, paddingVertical: 7, paddingHorizontal: 4,
+    alignItems: 'center', borderWidth: 1, borderColor: ct.line,
+  },
+  usageStatVal: { color: ct.text, fontSize: 11, fontWeight: '800' },
+  usageStatLbl: { color: ct.muted, fontSize: 9, marginTop: 2 },
+  usageEmptyTxt: { color: ct.muted, fontSize: 11, lineHeight: 16 },
 });

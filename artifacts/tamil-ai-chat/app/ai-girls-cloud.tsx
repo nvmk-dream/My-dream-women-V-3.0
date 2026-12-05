@@ -22,6 +22,8 @@ import {
   getPhotoStyles,
   type PhotoStyleRecord,
   setCloudinaryMeta,
+  getCloudinaryUsage,
+  type CloudinaryUsage,
 } from '../services/api';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { requestPhotoVideoPermissionsAsync } from '../services/media-permissions';
@@ -372,6 +374,22 @@ export default function AIGirlsCloudScreen() {
 
   // Custom delete confirm (Alert.alert blocked on Chrome web)
   const [deleteTarget, setDeleteTarget] = useState<CloudPhoto | null>(null);
+  const [cloudUsage, setCloudUsage] = useState<CloudinaryUsage | null>(null);
+  const [loadingUsage, setLoadingUsage] = useState(false);
+
+  const refreshCloudUsage = useCallback(async (force: boolean = false) => {
+    setLoadingUsage(true);
+    try {
+      const u = await getCloudinaryUsage(force);
+      if (u) setCloudUsage(u);
+    } finally {
+      setLoadingUsage(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshCloudUsage(false);
+  }, [refreshCloudUsage]);
   const [deleteFolderTarget, setDeleteFolderTarget] = useState<{ id: string; name: string; type: 'char' | 'style' } | null>(null);
   const [hiddenStyles, setHiddenStyles] = useState<Set<string>>(new Set()); // built-in styles hidden per char
   const [globalHiddenStyles, setGlobalHiddenStyles] = useState<Set<string>>(new Set());
@@ -1194,6 +1212,48 @@ export default function AIGirlsCloudScreen() {
     <>
       {renderBreadcrumb()}
       {renderActionBar()}
+      <TouchableOpacity
+        style={s.usagePill}
+        activeOpacity={0.8}
+        onPress={() => refreshCloudUsage(true)}
+        accessibilityLabel="Cloudinary Storage Usage"
+      >
+        <View style={s.usagePillTop}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+            <Ionicons name="cloud-done-outline" size={15} color="#0284C7" />
+            <Text style={s.usagePillTitle} numberOfLines={1}>
+              {cloudUsage
+                ? `${cloudUsage.storage.gb.toFixed(2)} GB saved • ${cloudUsage.credits.usage.toFixed(1)}/${cloudUsage.credits.limit} cr (${cloudUsage.credits.usedPercent.toFixed(0)}%)`
+                : loadingUsage
+                  ? 'Cloud usage loading...'
+                  : 'Tap to load Cloudinary GB usage'}
+            </Text>
+          </View>
+          {loadingUsage ? (
+            <ActivityIndicator size="small" color="#0284C7" />
+          ) : (
+            <Ionicons name="refresh-outline" size={14} color="#64748B" />
+          )}
+        </View>
+        {cloudUsage && (
+          <View style={s.usagePillTrack}>
+            <View
+              style={[
+                s.usagePillFill,
+                {
+                  width: `${Math.max(Math.min(100, cloudUsage.credits.usedPercent), cloudUsage.credits.usedPercent > 0 ? 2 : 0)}%`,
+                  backgroundColor:
+                    cloudUsage.credits.usedPercent >= 90
+                      ? '#EF4444'
+                      : cloudUsage.credits.usedPercent >= 70
+                        ? '#F59E0B'
+                        : '#0EA5E9',
+                },
+              ]}
+            />
+          </View>
+        )}
+      </TouchableOpacity>
       <Text style={s.sectionLabel}>FOLDERS</Text>
       <FlatList
         data={[COMMON_FOLDER_ITEM, AVATARS_FOLDER_ITEM, ...personas]}
@@ -1880,4 +1940,18 @@ const s = StyleSheet.create({
     paddingVertical: 10, alignItems: 'center',
   },
   fbCopyBtnSmallTxt: { color: ct.muted, fontSize: 13, fontWeight: '600' },
+  usagePill: {
+    marginHorizontal: 14, marginTop: 6, marginBottom: 4,
+    paddingHorizontal: 12, paddingVertical: 8,
+    borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.86)',
+    borderWidth: 1, borderColor: 'rgba(14,165,233,0.28)',
+  },
+  usagePillTop: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+  },
+  usagePillTitle: { color: '#0F172A', fontSize: 11.5, fontWeight: '700', flex: 1 },
+  usagePillTrack: {
+    marginTop: 6, height: 6, borderRadius: 4, backgroundColor: 'rgba(15,23,42,0.10)', overflow: 'hidden',
+  },
+  usagePillFill: { height: '100%', borderRadius: 4 },
 });
