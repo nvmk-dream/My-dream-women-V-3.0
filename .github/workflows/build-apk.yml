@@ -293,37 +293,47 @@ jobs:
       - name: Configure Gradle Google Maven Central mirror (avoid 429)
         run: |
           mkdir -p "$HOME/.gradle/init.d"
-          cat > "$HOME/.gradle/init.d/maven-mirror.gradle" <<'GRADLE'
+          python3 - <<'PYEOF'
+          import os
+          script = '''
           def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
-          def rewriteRepos = { RepositoryHandler repos ->
-              def hadCentral = false
+          def patchHandler = { RepositoryHandler repos ->
+              if (repos.findByName("GoogleMavenCentralMirror") == null) {
+                  def mirror = repos.maven {
+                      name = "GoogleMavenCentralMirror"
+                      url = uri(mirrorUrl)
+                  }
+                  repos.remove(mirror)
+                  repos.addFirst(mirror)
+              }
               repos.all { ArtifactRepository repo ->
                   if (repo instanceof MavenArtifactRepository && repo.url != null) {
                       def u = repo.url.toString()
                       if (u.startsWith("https://repo.maven.apache.org/maven2") || u.startsWith("https://repo1.maven.org/maven2")) {
                           repo.setUrl(mirrorUrl)
-                          hadCentral = true
                       }
                   }
               }
-              if (hadCentral) {
-                  repos.maven {
-                      name = "MavenCentralFallback"
-                      url = uri("https://repo.maven.apache.org/maven2/")
-                  }
-              }
           }
-          gradle.settingsEvaluated { settings ->
-              rewriteRepos(settings.pluginManagement.repositories)
-              rewriteRepos(settings.dependencyResolutionManagement.repositories)
+          beforeSettings { settings ->
+              patchHandler(settings.pluginManagement.repositories)
+              patchHandler(settings.buildscript.repositories)
+              patchHandler(settings.dependencyResolutionManagement.repositories)
           }
-          gradle.projectsLoaded { g ->
-              g.allprojects { proj ->
-                  rewriteRepos(proj.buildscript.repositories)
-                  rewriteRepos(proj.repositories)
-              }
+          settingsEvaluated { settings ->
+              patchHandler(settings.pluginManagement.repositories)
+              patchHandler(settings.dependencyResolutionManagement.repositories)
           }
-          GRADLE
+          allprojects { proj ->
+              patchHandler(proj.buildscript.repositories)
+              patchHandler(proj.repositories)
+          }
+          '''
+          out = os.path.expanduser("~/.gradle/init.d/maven-mirror.gradle")
+          with open(out, "w") as f:
+              f.write(script.lstrip())
+          print("Wrote", out, os.path.getsize(out), "bytes")
+          PYEOF
 
       - name: Build APK
         working-directory: artifacts/tamil-ai-chat/android
