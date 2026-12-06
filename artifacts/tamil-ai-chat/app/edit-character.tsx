@@ -1543,6 +1543,29 @@ export default function EditCharacterScreen() {
 
         <SectionCard sectionKey="modeAvatarsImageGen" icon="🏔️" title="Character avatar reflection" subtitle="கேரக்டர் அவதார் பிரதிபலிப்பு"  openSections={openSections} onToggle={toggleSection}>
           <Text style={{ color: theme.muted, fontSize: 11, marginBottom: 14 }}>Presana mode-ல் வேற photo set பண்ணலாம். Empty விட்டா main avatar use ஆகும்.</Text>
+          {persona && (
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => router.push({ pathname: '/create-character', params: { editId: persona.id } } as any)}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+                paddingVertical: 11,
+                paddingHorizontal: 14,
+                marginBottom: 14,
+                borderRadius: 13,
+                backgroundColor: 'rgba(255, 59, 154, 0.16)',
+                borderWidth: 1.2,
+                borderColor: '#FF3B9A',
+              }}
+            >
+              <Text style={{ color: '#FF9BD1', fontSize: 13, fontWeight: '800' }}>
+                ✨ Open AI Look Wizard (Face-Lock → Normal / Prasana / Reflection)
+              </Text>
+            </TouchableOpacity>
+          )}
           <View style={{ alignItems: 'center' }}>
             <Text style={[styles.sectionLabel, { color: '#C084FC', marginBottom: 8 }]}>😈 PRESANA</Text>
             <TouchableOpacity onPress={() => pickModeAvatar('presana')}>

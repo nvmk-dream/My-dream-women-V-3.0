@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   BackHandler,
+  Clipboard,
   Image,
   KeyboardAvoidingView,
   NativeModules,
@@ -17,14 +18,16 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as FileSystem from 'expo-file-system/legacy';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { ParamsStore } from '../context/params-store';
-import type { Persona } from '../constants/personas';
+import { ALL_PERSONAS, type Persona } from '../constants/personas';
 import CloudAvatarPickerModal from '../components/CloudAvatarPickerModal';
+import ExistingCharacterPickerModal, { type LoadedCharacterItem } from '../components/ExistingCharacterPickerModal';
 import {
   ACTIVE_CLOUD_STYLES,
   AVATAR_COLORS,
@@ -68,6 +71,7 @@ import {
   createCloudinaryFolder,
   generateImage,
   generateImageHuggingFace,
+  runServerFaceSwap,
   setCloudinaryMeta,
   trackCloudinaryUpload,
   uploadToCloudinary,
@@ -76,6 +80,34 @@ import {
 
 const TOTAL_STEPS = 6;
 const CUSTOM_CHIP_IMAGES_KEY = 'wizard_custom_chip_images_v1';
+
+function avProfileHash(uri: string) {
+  return uri.replace(/[^a-zA-Z0-9]/g, '').slice(-24);
+}
+
+function buildReflectionBlock(opts: {
+  name: string;
+  faceDesc: string;
+  bodyDesc: string;
+  attireDesc: string;
+  imagePrompt: string;
+}) {
+  return [
+    `[Wizard Look — ${opts.name}]`,
+    `FACE: ${opts.faceDesc}`,
+    `BODY: ${opts.bodyDesc}`,
+    `ATTIRE: ${opts.attireDesc}`,
+    `FULL PROMPT: ${opts.imagePrompt}`,
+    '[/Wizard Look]',
+  ].join('\n');
+}
+
+function mergeAvatarReflectionPrompt(existing: string | undefined, block: string) {
+  const prev = (existing || '').trim();
+  if (!prev) return block;
+  const cleaned = prev.replace(/\[Wizard Look[\s\S]*?\[\/Wizard Look\]/g, '').trim();
+  return cleaned ? `${cleaned}\n\n${block}` : block;
+}
 const AGES = Array.from({ length: 28 }, (_, i) => 18 + i); // 18..45
 
 type GeneratedAvatar = {
@@ -96,6 +128,8 @@ const STEP_TITLES: Record<number, { title: string; subtitle: string }> = {
 
 export default function CreateCharacterWizardScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ editId?: string }>();
+  const initialEditId = typeof params.editId === 'string' ? params.editId : '';
   const { width: windowWidth } = useWindowDimensions();
   const scrollRef = useRef<ScrollView>(null);
 
@@ -112,7 +146,22 @@ export default function CreateCharacterWizardScreen() {
   const [saving, setSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState('');
   const [showCloudPicker, setShowCloudPicker] = useState(false);
-  const [cloudPickerTarget, setCloudPickerTarget] = useState<'avatar' | 'chip'>('avatar');
+  const [cloudPickerTarget, setCloudPickerTarget] = useState<'avatar' | 'chip' | 'sourceFace'>('avatar');
+  const [wizardMode, setWizardMode] = useState<'new' | 'existing'>(initialEditId ? 'existing' : 'new');
+  const [allCharacters, setAllCharacters] = useState<LoadedCharacterItem[]>([]);
+  const [selectedExisting, setSelectedExisting] = useState<LoadedCharacterItem | null>(null);
+  const [showCharPicker, setShowCharPicker] = useState(false);
+
+  // Step 1 Optional Source Face Reference (Face Lock)
+  const [sourceFaceUri, setSourceFaceUri] = useState<string | null>(null);
+  const [sourceFaceRemoteUrl, setSourceFaceRemoteUrl] = useState<string | null>(null);
+  const [autoFaceLock, setAutoFaceLock] = useState(true);
+
+  // Step 6 Save Slot Toggles (Normal / Prasana / Main / Avatar Reflection)
+  const [saveToNormal, setSaveToNormal] = useState(true);
+  const [saveToPrasana, setSaveToPrasana] = useState(true);
+  const [saveToMain, setSaveToMain] = useState(!initialEditId);
+  const [saveToReflection, setSaveToReflection] = useState(true);
   const [customChipImages, setCustomChipImages] = useState<Record<string, string>>({});
   const [editImagesMode, setEditImagesMode] = useState(false);
   const [ethnicityCols, setEthnicityCols] = useState<3 | 4>(3);
@@ -121,6 +170,7 @@ export default function CreateCharacterWizardScreen() {
     key: string;
     label: string;
     sourceUri: string;
+    target?: 'chip' | 'sourceFace';
   } | null>(null);
 
   const contentWidth = Math.min(windowWidth, 640);
@@ -159,6 +209,55 @@ export default function CreateCharacterWizardScreen() {
           const parsed = JSON.parse(chipRaw);
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             setCustomChipImages(parsed as Record<string, string>);
+          }
+        }
+      } catch {}
+      try {
+        const customRaw = await AsyncStorage.getItem('custom_personas_v1');
+        const customs: Persona[] = customRaw ? JSON.parse(customRaw) : [];
+        const combined: Persona[] = [...ALL_PERSONAS, ...(Array.isArray(customs) ? customs : [])];
+        const editKeys = combined.map(p => `persona_edit_${p.id}`);
+        const pairs = await AsyncStorage.multiGet(editKeys);
+        const loaded: LoadedCharacterItem[] = combined.map((p, idx) => {
+          let editData: Record<string, any> = {};
+          try {
+            if (pairs[idx]?.[1]) editData = JSON.parse(pairs[idx][1] as string);
+          } catch {}
+          return {
+            persona: p,
+            displayName: (editData.name || p.name || '').trim() || p.name,
+            mainAvatar: editData.avatarPhotoUri || p.avatarPhotoUri || undefined,
+            normalAvatar: editData.normalAvatarUri || undefined,
+            presanaAvatar: editData.presanaAvatarUri || undefined,
+            relationship: editData.relationship || p.relationship || '',
+            occupation: p.profession || '',
+            editData,
+          };
+        });
+        if (active) {
+          setAllCharacters(loaded);
+          if (initialEditId) {
+            const match = loaded.find(c => c.persona.id === initialEditId);
+            if (match) {
+              setWizardMode('existing');
+              setSelectedExisting(match);
+              setSaveToMain(false);
+              setSaveToNormal(true);
+              setSaveToPrasana(true);
+              setSaveToReflection(true);
+              setState(prev => ({
+                ...prev,
+                name: match.displayName,
+                gender: match.persona.gender === 'male' ? 'male' : 'female',
+                relationship: match.relationship || prev.relationship,
+                occupation: match.occupation || prev.occupation,
+              }));
+              const face = match.mainAvatar || match.normalAvatar || match.presanaAvatar;
+              if (face) {
+                setSourceFaceUri(face);
+                setSourceFaceRemoteUrl(face.startsWith('http') ? face : null);
+              }
+            }
           }
         }
       } catch {}
@@ -205,6 +304,76 @@ export default function CreateCharacterWizardScreen() {
     patch('name', pickRandom(filtered.length ? filtered : pool));
   }, [state.gender, state.name, patch]);
 
+  const handleSelectExistingCharacter = useCallback((item: LoadedCharacterItem) => {
+    setWizardMode('existing');
+    setSelectedExisting(item);
+    setSaveToNormal(true);
+    setSaveToPrasana(true);
+    setSaveToReflection(true);
+    setSaveToMain(false);
+    setState(prev => ({
+      ...prev,
+      name: item.displayName,
+      gender: item.persona.gender === 'male' ? 'male' : 'female',
+      relationship: item.relationship || prev.relationship,
+      occupation: item.occupation || prev.occupation,
+    }));
+    const face = item.mainAvatar || item.normalAvatar || item.presanaAvatar || null;
+    setSourceFaceUri(face);
+    setSourceFaceRemoteUrl(face && face.startsWith('http') ? face : null);
+  }, []);
+
+  const handlePickSourceFaceGallery = useCallback(async () => {
+    try {
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 1,
+      });
+      if (!res.canceled && res.assets?.[0]?.uri) {
+        setCropSession({
+          key: 'source_face_ref',
+          label: 'Source Face',
+          sourceUri: res.assets[0].uri,
+          target: 'sourceFace',
+        });
+      }
+    } catch (e: any) {
+      Alert.alert('Gallery Error', e?.message || 'Face photo select முடியவில்லை.');
+    }
+  }, []);
+
+  const toFaceDataOrUrl = useCallback(async (uri: string): Promise<string> => {
+    if (uri.startsWith('http://') || uri.startsWith('https://') || uri.startsWith('data:')) {
+      return uri;
+    }
+    const b64 = await FileSystem.readAsStringAsync(uri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+    return `data:image/jpeg;base64,${b64}`;
+  }, []);
+
+  const ensureHttpsUrl = useCallback(async (uri: string | null, cachedRemote?: string | null): Promise<string> => {
+    if (cachedRemote && cachedRemote.startsWith('http')) return cachedRemote;
+    if (!uri) return '';
+    if (uri.startsWith('http://') || uri.startsWith('https://')) return uri;
+    try {
+      if (uri.startsWith('data:')) {
+        const m = uri.match(/^data:([^;]+);base64,(.+)$/);
+        if (m) {
+          const up = await uploadToCloudinary(m[2], m[1], 'my-girls/avatars');
+          trackCloudinaryUpload('my-girls/avatars', up.public_id, up.url).catch(() => {});
+          return up.url;
+        }
+      } else {
+        const up = await uploadUriToCloudinary(uri, 'image/jpeg', 'my-girls/avatars');
+        trackCloudinaryUpload('my-girls/avatars', up.public_id, up.url).catch(() => {});
+        return up.url;
+      }
+    } catch {}
+    return '';
+  }, []);
+
   const handleGenerateAvatar = useCallback(async () => {
     if (generating) return;
     setGenerating(true);
@@ -234,11 +403,41 @@ export default function CreateCharacterWizardScreen() {
         });
       }
       const mime = result.mimeType || 'image/jpeg';
+      const baseDataUri = `data:${mime};base64,${result.b64_json}`;
       setAvatar({
-        previewUri: `data:${mime};base64,${result.b64_json}`,
+        previewUri: baseDataUri,
         b64: result.b64_json,
         mimeType: mime,
       });
+
+      // Step B: Auto Face-Lock via Render /api/face-swap when Source Face is provided
+      if (sourceFaceUri && autoFaceLock) {
+        setGenStatus('Step 2/2: Source face apply ஆகுது...');
+        try {
+          const faceInput = await toFaceDataOrUrl(sourceFaceRemoteUrl || sourceFaceUri);
+          const swapped = await runServerFaceSwap(
+            faceInput,
+            baseDataUri,
+            hfToken,
+            msg => setGenStatus(`Step 2/2: ${msg}`),
+          );
+          if (swapped.resultUrl) {
+            setAvatar({
+              previewUri: swapped.resultUrl,
+              remoteUrl: swapped.resultUrl.startsWith('http') ? swapped.resultUrl : undefined,
+              b64: swapped.resultUrl.startsWith('data:')
+                ? swapped.resultUrl.split(',')[1]
+                : undefined,
+              mimeType: 'image/jpeg',
+            });
+          }
+        } catch (swapErr: any) {
+          Alert.alert(
+            'Base Image Ready (Face-Swap Busy)',
+            `புதிய body/hair/outfit image உருவாச்சு! ஆனால் free Face-Swap server busy (${swapErr?.message || 'timeout'}). கீழே உள்ள "Face Swap" அல்லது "Cloud Dream" button-ஐ 1-tap பண்ணி முகம் apply பண்ணலாம்.`,
+          );
+        }
+      }
     } catch (err: any) {
       Alert.alert(
         'Generate முடியவில்லை',
@@ -248,7 +447,7 @@ export default function CreateCharacterWizardScreen() {
       setGenerating(false);
       setGenStatus('');
     }
-  }, [generating, hfToken, desc]);
+  }, [generating, hfToken, desc, sourceFaceUri, sourceFaceRemoteUrl, autoFaceLock, toFaceDataOrUrl]);
 
   const handleOpenCloudDream = useCallback(async () => {
     const studio = (
@@ -265,18 +464,69 @@ export default function CreateCharacterWizardScreen() {
       return;
     }
     try {
+      Clipboard.setString(desc.imagePrompt);
+      const opts: Record<string, string> = {
+        prompt: desc.imagePrompt,
+        characterName: desc.personaName,
+      };
+      if (sourceFaceUri) {
+        setGenStatus('Source face Cloud-க்கு அனுப்பப்படுது...');
+        const faceHttps = await ensureHttpsUrl(sourceFaceUri, sourceFaceRemoteUrl);
+        if (faceHttps) {
+          setSourceFaceRemoteUrl(faceHttps);
+          opts.faceUrl = faceHttps;
+          opts.sourceUrl = faceHttps;
+        }
+        setGenStatus('');
+      }
       if (studio.openCloudDreamWithOptions) {
-        await studio.openCloudDreamWithOptions({
-          prompt: desc.imagePrompt,
-          characterName: desc.personaName,
-        });
+        await studio.openCloudDreamWithOptions(opts);
       } else {
         await studio.openCloudDream?.();
       }
     } catch (e: any) {
+      setGenStatus('');
       Alert.alert('Cloud Dream Studio', e?.message || 'App open ஆகவில்லை.');
     }
-  }, [desc.imagePrompt, desc.personaName]);
+  }, [desc.imagePrompt, desc.personaName, sourceFaceUri, sourceFaceRemoteUrl, ensureHttpsUrl]);
+
+  const handleOpenFaceSwapApp = useCallback(async () => {
+    const studio = (
+      NativeModules as {
+        FaceFusionStudio?: {
+          openFaceFusion?: () => Promise<boolean>;
+          openFaceFusionWithOptions?: (opts: Record<string, string>) => Promise<boolean>;
+        };
+      }
+    ).FaceFusionStudio;
+    try {
+      Clipboard.setString(desc.imagePrompt);
+      const opts: Record<string, string> = {
+        characterName: desc.personaName,
+        prompt: desc.imagePrompt,
+      };
+      if (sourceFaceUri) {
+        const fUrl = await ensureHttpsUrl(sourceFaceUri, sourceFaceRemoteUrl);
+        if (fUrl) {
+          setSourceFaceRemoteUrl(fUrl);
+          opts.sourceUrl = fUrl;
+        }
+      }
+      if (avatar?.previewUri) {
+        const tUrl = await ensureHttpsUrl(avatar.previewUri, avatar.remoteUrl);
+        if (tUrl) opts.targetUrl = tUrl;
+      }
+      if (Platform.OS === 'android' && studio?.openFaceFusionWithOptions) {
+        await studio.openFaceFusionWithOptions(opts);
+      } else if (Platform.OS === 'android' && studio?.openFaceFusion) {
+        await studio.openFaceFusion();
+      } else {
+        router.push('/face-swap' as any);
+      }
+    } catch {
+      router.push('/face-swap' as any);
+    }
+  }, [desc.imagePrompt, desc.personaName, sourceFaceUri, sourceFaceRemoteUrl, avatar, ensureHttpsUrl, router]);
 
   const handlePickGallery = useCallback(async () => {
     try {
@@ -367,17 +617,9 @@ export default function CreateCharacterWizardScreen() {
 
     setSaving(true);
     try {
-      const slug = finalName
-        .toLowerCase()
-        .replace(/\s+/g, '-')
-        .replace(/[^a-z0-9-]/g, '');
-      const id = `custom_${slug || 'ai'}_${Date.now().toString(36)}`;
-      const avatarColor = pickRandom(AVATAR_COLORS);
-      const avatarLetter = finalName.charAt(0).toUpperCase();
-
       let finalAvatarUrl = avatar?.remoteUrl || '';
 
-      // Upload generated / gallery avatar to Cloudinary my-girls/avatars
+      // Upload generated / gallery avatar to Cloudinary my-girls/avatars (if any)
       if (!finalAvatarUrl && avatar) {
         setSaveStatus('Avatar Cloud-ல் save ஆகுது...');
         try {
@@ -401,10 +643,129 @@ export default function CreateCharacterWizardScreen() {
             finalAvatarUrl = avatar.previewUri;
           }
         } catch {
-          // Graceful fallback to local URI if offline
           finalAvatarUrl = avatar.previewUri;
         }
       }
+
+      const reflectionBlock = buildReflectionBlock({
+        name: finalName,
+        faceDesc: desc.faceDesc,
+        bodyDesc: desc.bodyDesc,
+        attireDesc: desc.attireDesc,
+        imagePrompt: desc.imagePrompt,
+      });
+
+      const writeSlotReflectionCaches = async (uris: {
+        main?: string;
+        normal?: string;
+        presana?: string;
+      }) => {
+        if (!saveToReflection) return;
+        const writes: [string, string][] = [];
+        if (saveToMain && uris.main) {
+          writes.push([`avprofile_edit_avprofile_chmain_${avProfileHash(uris.main)}`, reflectionBlock]);
+        }
+        if (saveToNormal && uris.normal) {
+          writes.push([`avprofile_edit_avprofile_chnorm_${avProfileHash(uris.normal)}`, reflectionBlock]);
+        }
+        if (saveToPrasana && uris.presana) {
+          writes.push([`avprofile_edit_avprofile_chpres_${avProfileHash(uris.presana)}`, reflectionBlock]);
+        }
+        if (writes.length > 0) {
+          await AsyncStorage.multiSet(writes).catch(() => {});
+        }
+      };
+
+      // ── EXISTING CHARACTER UPDATE ────────────────────────────
+      if (wizardMode === 'existing' && selectedExisting) {
+        const targetId = selectedExisting.persona.id;
+        setSaveStatus(`${finalName} — Normal / Prasana / Reflection update ஆகுது...`);
+        const prevRaw = await AsyncStorage.getItem(`persona_edit_${targetId}`).catch(() => null);
+        const prevData: Record<string, any> = prevRaw
+          ? JSON.parse(prevRaw)
+          : { ...(selectedExisting.editData || {}) };
+
+        const nextMain =
+          finalAvatarUrl && saveToMain
+            ? finalAvatarUrl
+            : (prevData.avatarPhotoUri || selectedExisting.mainAvatar || '');
+        const nextNormal =
+          finalAvatarUrl && saveToNormal
+            ? finalAvatarUrl
+            : (prevData.normalAvatarUri || selectedExisting.normalAvatar || '');
+        const nextPrasana =
+          finalAvatarUrl && saveToPrasana
+            ? finalAvatarUrl
+            : (prevData.presanaAvatarUri || selectedExisting.presanaAvatar || '');
+
+        const mergedEdit: Record<string, any> = {
+          ...prevData,
+          name: prevData.name || selectedExisting.displayName,
+          faceDesc: desc.faceDesc,
+          bodyDesc: desc.bodyDesc,
+          attireDesc: desc.attireDesc,
+          imageVideoPrompt: desc.imagePrompt,
+          avatarPhotoUri: nextMain || prevData.avatarPhotoUri,
+          normalAvatarUri: nextNormal || prevData.normalAvatarUri,
+          presanaAvatarUri: nextPrasana || prevData.presanaAvatarUri,
+        };
+
+        if (saveToReflection) {
+          mergedEdit.avatarReflectionEnabled = true;
+          mergedEdit.avatarReflectionPrompt = mergeAvatarReflectionPrompt(
+            prevData.avatarReflectionPrompt,
+            reflectionBlock,
+          );
+        }
+
+        await AsyncStorage.setItem(`persona_edit_${targetId}`, JSON.stringify(mergedEdit));
+        setCloudinaryMeta(`persona_edit_${targetId}`, mergedEdit).catch(() => {});
+
+        // Also update custom_personas_v1 if this is a custom character
+        try {
+          const customRaw = await AsyncStorage.getItem('custom_personas_v1');
+          if (customRaw) {
+            const customs: Persona[] = JSON.parse(customRaw);
+            const idx = customs.findIndex(c => c.id === targetId);
+            if (idx >= 0) {
+              customs[idx] = {
+                ...customs[idx],
+                faceDesc: desc.faceDesc,
+                bodyDesc: desc.bodyDesc,
+                attireDesc: desc.attireDesc,
+                artStyleDesc: desc.artStyleDesc,
+                avatarPhotoUri: nextMain || customs[idx].avatarPhotoUri,
+              };
+              await AsyncStorage.setItem('custom_personas_v1', JSON.stringify(customs));
+            }
+          }
+        } catch {}
+
+        await writeSlotReflectionCaches({
+          main: nextMain || undefined,
+          normal: nextNormal || undefined,
+          presana: nextPrasana || undefined,
+        });
+
+        await AsyncStorage.setItem(`last_chat_time_${targetId}`, Date.now().toString()).catch(() => {});
+        ParamsStore.setChatParams({
+          personaId: targetId,
+          provider: 'gemini',
+          providerLabel: mergedEdit.name || finalName,
+        });
+        ParamsStore.setPendingPhotoStyle('');
+        router.replace('/chat');
+        return;
+      }
+
+      // ── NEW CHARACTER CREATION ───────────────────────────────
+      const slug = finalName
+        .toLowerCase()
+        .replace(/\s+/g, '-')
+        .replace(/[^a-z0-9-]/g, '');
+      const id = `custom_${slug || 'ai'}_${Date.now().toString(36)}`;
+      const avatarColor = pickRandom(AVATAR_COLORS);
+      const avatarLetter = finalName.charAt(0).toUpperCase();
 
       setSaveStatus('Character சேமிக்கப்படுகிறது...');
       const newPersona: Persona = {
@@ -427,12 +788,14 @@ export default function CreateCharacterWizardScreen() {
         avatarPhotoUri: finalAvatarUrl || undefined,
       };
 
-      // 1. Save to custom_personas_v1
       const existingRaw = await AsyncStorage.getItem('custom_personas_v1').catch(() => null);
       const existing: Persona[] = existingRaw ? JSON.parse(existingRaw) : [];
       await AsyncStorage.setItem('custom_personas_v1', JSON.stringify([...existing, newPersona]));
 
-      // 2. Save persona_edit_<id> locally & in Cloudinary meta (for reinstall backup + edit-character.tsx)
+      const mainUri = saveToMain ? finalAvatarUrl : finalAvatarUrl;
+      const normalUri = saveToNormal ? finalAvatarUrl : undefined;
+      const presanaUri = saveToPrasana ? finalAvatarUrl : undefined;
+
       const editData = {
         name: finalName,
         avatarLetter,
@@ -441,14 +804,23 @@ export default function CreateCharacterWizardScreen() {
         faceDesc: desc.faceDesc,
         bodyDesc: desc.bodyDesc,
         attireDesc: desc.attireDesc,
-        avatarPhotoUri: finalAvatarUrl,
+        avatarPhotoUri: mainUri,
+        normalAvatarUri: normalUri,
+        presanaAvatarUri: presanaUri,
         relationship: state.relationship,
         imageVideoPrompt: desc.imagePrompt,
+        avatarReflectionEnabled: saveToReflection,
+        avatarReflectionPrompt: saveToReflection ? reflectionBlock : '',
       };
       await AsyncStorage.setItem(`persona_edit_${id}`, JSON.stringify(editData));
       setCloudinaryMeta(`persona_edit_${id}`, editData).catch(() => {});
 
-      // 3. Register in cloud_custom_chars so character appears in AI Girls Cloud & Face Swap
+      await writeSlotReflectionCaches({
+        main: mainUri || undefined,
+        normal: normalUri || undefined,
+        presana: presanaUri || undefined,
+      });
+
       try {
         const cloudRaw = await AsyncStorage.getItem('cloud_custom_chars').catch(() => null);
         const cloudChars = cloudRaw ? JSON.parse(cloudRaw) : [];
@@ -462,14 +834,12 @@ export default function CreateCharacterWizardScreen() {
         }
       } catch {}
 
-      // 4. Non-blocking Cloudinary folder creation (8 active style folders + videos)
       Promise.allSettled([
         createCloudinaryFolder(`my-girls/${id}`),
         createCloudinaryFolder(`my-girls/videos/${id}`),
         ...ACTIVE_CLOUD_STYLES.map(st => createCloudinaryFolder(`my-girls/${id}/${st}`)),
       ]).catch(() => {});
 
-      // 5. Open chat with newly created AI character
       await AsyncStorage.setItem(`last_chat_time_${id}`, Date.now().toString()).catch(() => {});
       ParamsStore.setChatParams({
         personaId: id,
@@ -484,7 +854,7 @@ export default function CreateCharacterWizardScreen() {
       setSaving(false);
       setSaveStatus('');
     }
-  }, [saving, state, avatar, desc, goToStep, router]);
+  }, [saving, state, avatar, desc, goToStep, router, wizardMode, selectedExisting, saveToMain, saveToNormal, saveToPrasana, saveToReflection]);
 
   const headerMeta = STEP_TITLES[step];
 
@@ -589,6 +959,257 @@ export default function CreateCharacterWizardScreen() {
             {/* STEP 1: GENDER & STYLE */}
             {step === 1 && (
               <View>
+                {/* New vs Existing Character Switch */}
+                <View style={styles.modeSwitchRow}>
+                  <TouchableOpacity
+                    activeOpacity={0.82}
+                    onPress={() => {
+                      setWizardMode('new');
+                      setSelectedExisting(null);
+                      setSaveToMain(true);
+                    }}
+                    style={[
+                      styles.modeSwitchBtn,
+                      wizardMode === 'new' && styles.modeSwitchBtnActive,
+                    ]}
+                  >
+                    <Ionicons
+                      name="sparkles-outline"
+                      size={14}
+                      color={wizardMode === 'new' ? '#FFFFFF' : '#9CA3AF'}
+                    />
+                    <Text
+                      style={[
+                        styles.modeSwitchText,
+                        wizardMode === 'new' && styles.modeSwitchTextActive,
+                      ]}
+                    >
+                      New Character
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    activeOpacity={0.82}
+                    onPress={() => {
+                      setWizardMode('existing');
+                      setShowCharPicker(true);
+                    }}
+                    style={[
+                      styles.modeSwitchBtn,
+                      wizardMode === 'existing' && styles.modeSwitchBtnActive,
+                    ]}
+                  >
+                    <Ionicons
+                      name="person-circle-outline"
+                      size={15}
+                      color={wizardMode === 'existing' ? '#FFFFFF' : '#9CA3AF'}
+                    />
+                    <Text
+                      style={[
+                        styles.modeSwitchText,
+                        wizardMode === 'existing' && styles.modeSwitchTextActive,
+                      ]}
+                    >
+                      Existing Character
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                {wizardMode === 'existing' && (
+                  <TouchableOpacity
+                    activeOpacity={0.84}
+                    onPress={() => setShowCharPicker(true)}
+                    style={styles.existingBanner}
+                  >
+                    {selectedExisting ? (
+                      <>
+                        {selectedExisting.mainAvatar ||
+                        selectedExisting.normalAvatar ||
+                        selectedExisting.presanaAvatar ? (
+                          <Image
+                            source={{
+                              uri:
+                                selectedExisting.mainAvatar ||
+                                selectedExisting.normalAvatar ||
+                                selectedExisting.presanaAvatar,
+                            }}
+                            style={styles.existingThumb}
+                            resizeMode="cover"
+                          />
+                        ) : (
+                          <View
+                            style={[
+                              styles.existingThumbFallback,
+                              { backgroundColor: selectedExisting.persona.avatarColor || PINK },
+                            ]}
+                          >
+                            <Text style={{ color: '#fff', fontWeight: '900', fontSize: 16 }}>
+                              {selectedExisting.displayName.charAt(0).toUpperCase()}
+                            </Text>
+                          </View>
+                        )}
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.existingName}>{selectedExisting.displayName}</Text>
+                          <Text style={styles.existingSub}>
+                            Prompt → Normal / Prasana / Reflection save ஆகும்
+                          </Text>
+                          {(selectedExisting.mainAvatar ||
+                            selectedExisting.normalAvatar ||
+                            selectedExisting.presanaAvatar) && (
+                            <View style={styles.slotQuickRow}>
+                              {!!selectedExisting.mainAvatar && (
+                                <TouchableOpacity
+                                  onPress={() => {
+                                    setSourceFaceUri(selectedExisting.mainAvatar!);
+                                    setSourceFaceRemoteUrl(
+                                      selectedExisting.mainAvatar!.startsWith('http')
+                                        ? selectedExisting.mainAvatar!
+                                        : null,
+                                    );
+                                  }}
+                                  style={[
+                                    styles.slotQuickChip,
+                                    sourceFaceUri === selectedExisting.mainAvatar &&
+                                      styles.slotQuickChipActive,
+                                  ]}
+                                >
+                                  <Text style={styles.slotQuickText}>Main Face</Text>
+                                </TouchableOpacity>
+                              )}
+                              {!!selectedExisting.normalAvatar && (
+                                <TouchableOpacity
+                                  onPress={() => {
+                                    setSourceFaceUri(selectedExisting.normalAvatar!);
+                                    setSourceFaceRemoteUrl(
+                                      selectedExisting.normalAvatar!.startsWith('http')
+                                        ? selectedExisting.normalAvatar!
+                                        : null,
+                                    );
+                                  }}
+                                  style={[
+                                    styles.slotQuickChip,
+                                    sourceFaceUri === selectedExisting.normalAvatar &&
+                                      styles.slotQuickChipActive,
+                                  ]}
+                                >
+                                  <Text style={styles.slotQuickText}>Normal Face</Text>
+                                </TouchableOpacity>
+                              )}
+                              {!!selectedExisting.presanaAvatar && (
+                                <TouchableOpacity
+                                  onPress={() => {
+                                    setSourceFaceUri(selectedExisting.presanaAvatar!);
+                                    setSourceFaceRemoteUrl(
+                                      selectedExisting.presanaAvatar!.startsWith('http')
+                                        ? selectedExisting.presanaAvatar!
+                                        : null,
+                                    );
+                                  }}
+                                  style={[
+                                    styles.slotQuickChip,
+                                    sourceFaceUri === selectedExisting.presanaAvatar &&
+                                      styles.slotQuickChipActive,
+                                  ]}
+                                >
+                                  <Text style={styles.slotQuickText}>Prasana Face</Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                          )}
+                        </View>
+                        <Text style={styles.changeLink}>Change</Text>
+                      </>
+                    ) : (
+                      <>
+                        <Ionicons name="add-circle-outline" size={24} color={PINK} />
+                        <Text style={{ color: '#E5E7EB', fontWeight: '700', flex: 1 }}>
+                          Tap to choose an existing My Dream Woman character
+                        </Text>
+                        <Ionicons name="chevron-forward" size={18} color="#9CA3AF" />
+                      </>
+                    )}
+                  </TouchableOpacity>
+                )}
+
+                {/* Optional Source Face Reference (Face Lock) */}
+                <View style={styles.faceRefCard}>
+                  <View style={styles.faceRefLeft}>
+                    {sourceFaceUri ? (
+                      <Image
+                        source={{ uri: sourceFaceUri }}
+                        style={styles.faceRefThumb}
+                        resizeMode="cover"
+                      />
+                    ) : (
+                      <View style={styles.faceRefPlaceholder}>
+                        <Ionicons name="happy-outline" size={24} color="#FF7AC2" />
+                        <Text style={styles.faceRefPhText}>3:4</Text>
+                      </View>
+                    )}
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Text style={styles.faceRefTitle}>Source Face (Optional)</Text>
+                      {!!sourceFaceUri && (
+                        <View style={styles.faceLockPill}>
+                          <Ionicons name="lock-closed" size={9} color="#fff" />
+                          <Text style={styles.faceLockPillText}>LOCKED</Text>
+                        </View>
+                      )}
+                    </View>
+                    <Text style={styles.faceRefSub}>
+                      {sourceFaceUri
+                        ? 'இந்த முகம் மாறாமல் Steps 2–4 style / hair / body / outfit மாறும்.'
+                        : 'AI/own portrait கொடுத்தால் அதே முகத்துடன் output வரும்.'}
+                    </Text>
+                    <View style={styles.faceRefBtnRow}>
+                      <TouchableOpacity
+                        style={styles.faceRefBtn}
+                        onPress={handlePickSourceFaceGallery}
+                      >
+                        <Ionicons name="images-outline" size={12} color="#38BDF8" />
+                        <Text style={styles.faceRefBtnText}>Gallery</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.faceRefBtn}
+                        onPress={() => {
+                          setCloudPickerTarget('sourceFace');
+                          setShowCloudPicker(true);
+                        }}
+                      >
+                        <Ionicons name="cloud-outline" size={12} color="#34D399" />
+                        <Text style={styles.faceRefBtnText}>Cloud</Text>
+                      </TouchableOpacity>
+                      {!!sourceFaceUri && (
+                        <>
+                          <TouchableOpacity
+                            style={styles.faceRefBtn}
+                            onPress={() =>
+                              setCropSession({
+                                key: 'source_face_ref',
+                                label: 'Source Face',
+                                sourceUri: sourceFaceUri,
+                                target: 'sourceFace',
+                              })
+                            }
+                          >
+                            <Ionicons name="crop-outline" size={12} color="#C084FC" />
+                            <Text style={styles.faceRefBtnText}>Crop</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[styles.faceRefBtn, { borderColor: 'rgba(244,63,94,0.45)' }]}
+                            onPress={() => {
+                              setSourceFaceUri(null);
+                              setSourceFaceRemoteUrl(null);
+                            }}
+                          >
+                            <Ionicons name="close" size={12} color="#FDA4AF" />
+                          </TouchableOpacity>
+                        </>
+                      )}
+                    </View>
+                  </View>
+                </View>
+
                 <Text style={styles.sectionLabel}>GENDER</Text>
                 <View style={styles.genderRow}>
                   {GENDER_OPTIONS.map(g => {
@@ -1049,6 +1670,34 @@ export default function CreateCharacterWizardScreen() {
                   </View>
                 </View>
 
+                {/* Face-Lock active strip */}
+                {!!sourceFaceUri && (
+                  <TouchableOpacity
+                    activeOpacity={0.82}
+                    onPress={() => setAutoFaceLock(v => !v)}
+                    style={styles.faceLockStrip}
+                  >
+                    <Image
+                      source={{ uri: sourceFaceUri }}
+                      style={styles.faceLockMiniThumb}
+                      resizeMode="cover"
+                    />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.faceLockStripTitle}>
+                        Source Face Lock: {autoFaceLock ? 'AUTO ON' : 'OFF (Manual)'}
+                      </Text>
+                      <Text style={styles.faceLockStripSub}>
+                        Generate AI முடிந்ததும் முகம் auto-swap ஆகும் • Cloud Dream-க்கு faceUrl போகும்
+                      </Text>
+                    </View>
+                    <Ionicons
+                      name={autoFaceLock ? 'checkbox' : 'square-outline'}
+                      size={20}
+                      color={autoFaceLock ? PINK : '#6B7280'}
+                    />
+                  </TouchableOpacity>
+                )}
+
                 {/* Avatar source action buttons */}
                 <View style={styles.sourceRow}>
                   <TouchableOpacity
@@ -1056,16 +1705,24 @@ export default function CreateCharacterWizardScreen() {
                     onPress={handleGenerateAvatar}
                     disabled={generating}
                   >
-                    <Ionicons name="flash" size={15} color="#FFFFFF" />
-                    <Text style={styles.sourceBtnTextPrimary}>Generate AI</Text>
+                    <Ionicons name="flash" size={14} color="#FFFFFF" />
+                    <Text style={styles.sourceBtnTextPrimary}>
+                      {sourceFaceUri && autoFaceLock ? 'Gen + Face' : 'Generate AI'}
+                    </Text>
                   </TouchableOpacity>
                   <TouchableOpacity style={styles.sourceBtn} onPress={handleOpenCloudDream}>
-                    <Ionicons name="color-wand-outline" size={15} color="#C084FC" />
+                    <Ionicons name="color-wand-outline" size={14} color="#C084FC" />
                     <Text style={styles.sourceBtnText}>Cloud Dream</Text>
                   </TouchableOpacity>
+                  <TouchableOpacity style={styles.sourceBtn} onPress={handleOpenFaceSwapApp}>
+                    <Ionicons name="swap-horizontal" size={14} color="#F472B6" />
+                    <Text style={styles.sourceBtnText}>Face Swap</Text>
+                  </TouchableOpacity>
+                </View>
+                <View style={[styles.sourceRow, { marginTop: 7 }]}>
                   <TouchableOpacity style={styles.sourceBtn} onPress={handlePickGallery}>
-                    <Ionicons name="images-outline" size={15} color="#38BDF8" />
-                    <Text style={styles.sourceBtnText}>Gallery</Text>
+                    <Ionicons name="images-outline" size={14} color="#38BDF8" />
+                    <Text style={styles.sourceBtnText}>Pick Gallery</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.sourceBtn}
@@ -1074,9 +1731,70 @@ export default function CreateCharacterWizardScreen() {
                       setShowCloudPicker(true);
                     }}
                   >
-                    <Ionicons name="cloud-outline" size={15} color="#34D399" />
-                    <Text style={styles.sourceBtnText}>Cloud</Text>
+                    <Ionicons name="cloud-outline" size={14} color="#34D399" />
+                    <Text style={styles.sourceBtnText}>Pick My Cloud</Text>
                   </TouchableOpacity>
+                </View>
+
+                {/* Save Destination Slot Toggles (Normal / Prasana / Main / Avatar Reflection) */}
+                <View style={styles.saveSlotsCard}>
+                  <Text style={styles.saveSlotsTitle}>
+                    SAVE PROMPT & PHOTO TO ({wizardMode === 'existing' && selectedExisting ? selectedExisting.displayName : 'NEW AI'})
+                  </Text>
+                  <View style={styles.saveSlotsRow}>
+                    <TouchableOpacity
+                      onPress={() => setSaveToNormal(v => !v)}
+                      style={[styles.slotToggle, saveToNormal && styles.slotToggleActive]}
+                    >
+                      <Ionicons
+                        name={saveToNormal ? 'checkmark-circle' : 'ellipse-outline'}
+                        size={14}
+                        color={saveToNormal ? PINK : '#6B7280'}
+                      />
+                      <Text style={[styles.slotToggleText, saveToNormal && styles.slotToggleTextActive]}>
+                        Normal Mode
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => setSaveToPrasana(v => !v)}
+                      style={[styles.slotToggle, saveToPrasana && styles.slotToggleActive]}
+                    >
+                      <Ionicons
+                        name={saveToPrasana ? 'checkmark-circle' : 'ellipse-outline'}
+                        size={14}
+                        color={saveToPrasana ? '#C084FC' : '#6B7280'}
+                      />
+                      <Text style={[styles.slotToggleText, saveToPrasana && styles.slotToggleTextActive]}>
+                        Prasana Mode
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => setSaveToMain(v => !v)}
+                      style={[styles.slotToggle, saveToMain && styles.slotToggleActive]}
+                    >
+                      <Ionicons
+                        name={saveToMain ? 'checkmark-circle' : 'ellipse-outline'}
+                        size={14}
+                        color={saveToMain ? '#38BDF8' : '#6B7280'}
+                      />
+                      <Text style={[styles.slotToggleText, saveToMain && styles.slotToggleTextActive]}>
+                        Main Avatar
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => setSaveToReflection(v => !v)}
+                      style={[styles.slotToggle, saveToReflection && styles.slotToggleActive]}
+                    >
+                      <Ionicons
+                        name={saveToReflection ? 'checkmark-circle' : 'ellipse-outline'}
+                        size={14}
+                        color={saveToReflection ? '#34D399' : '#6B7280'}
+                      />
+                      <Text style={[styles.slotToggleText, saveToReflection && styles.slotToggleTextActive]}>
+                        Avatar Reflection
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
 
                 {/* Appearance / Personality summary toggle */}
@@ -1201,7 +1919,7 @@ export default function CreateCharacterWizardScreen() {
                   ) : (
                     <>
                       <Ionicons name="sparkles" size={18} color="#FFFFFF" />
-                      <Text style={styles.primaryCtaText}>Bring Your AI To Life</Text>
+                      <Text style={styles.primaryCtaText}>{wizardMode === 'existing' && selectedExisting ? `Update ${selectedExisting.displayName} & Save Prompt` : 'Bring Your AI To Life'}</Text>
                     </>
                   )}
                 </LinearGradient>
@@ -1242,7 +1960,10 @@ export default function CreateCharacterWizardScreen() {
         previousUri={cropSession ? customChipImages[cropSession.key] : undefined}
         onCancel={() => setCropSession(null)}
         onSaved={async savedUri => {
-          if (cropSession) {
+          if (cropSession?.target === 'sourceFace') {
+            setSourceFaceUri(savedUri);
+            setSourceFaceRemoteUrl(null);
+          } else if (cropSession) {
             const next = { ...customChipImages, [cropSession.key]: savedUri };
             await persistChipImages(next);
           }
@@ -1266,13 +1987,17 @@ export default function CreateCharacterWizardScreen() {
         }}
         onApply={result => {
           setShowCloudPicker(false);
-          if (cloudPickerTarget === 'chip' && editingChip) {
+          if (cloudPickerTarget === 'sourceFace') {
+            setSourceFaceUri(result.localUri || result.url);
+            setSourceFaceRemoteUrl(result.url || null);
+          } else if (cloudPickerTarget === 'chip' && editingChip) {
             const target = editingChip;
             setEditingChip(null);
             setCropSession({
               key: target.key,
               label: target.label,
               sourceUri: result.localUri || result.url,
+              target: 'chip',
             });
           } else {
             setAvatar({
@@ -1281,6 +2006,15 @@ export default function CreateCharacterWizardScreen() {
             });
           }
         }}
+      />
+
+      {/* Existing Character Picker Modal */}
+      <ExistingCharacterPickerModal
+        visible={showCharPicker}
+        characters={allCharacters}
+        selectedId={selectedExisting?.persona.id ?? null}
+        onClose={() => setShowCharPicker(false)}
+        onSelect={handleSelectExistingCharacter}
       />
     </SafeAreaView>
   );
@@ -1372,6 +2106,254 @@ const styles = StyleSheet.create({
   headingBox: {
     paddingTop: 4,
     paddingBottom: 12,
+  },
+  modeSwitchRow: {
+    flexDirection: 'row',
+    backgroundColor: CARD_BG,
+    borderRadius: 12,
+    padding: 4,
+    borderWidth: 1,
+    borderColor: CARD_BORDER,
+    marginBottom: 12,
+    gap: 4,
+  },
+  modeSwitchBtn: {
+    flex: 1,
+    height: 38,
+    borderRadius: 9,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  modeSwitchBtnActive: {
+    backgroundColor: PINK,
+  },
+  modeSwitchText: {
+    color: '#9CA3AF',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  modeSwitchTextActive: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+  },
+  existingBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#1B1427',
+    borderRadius: 14,
+    borderWidth: 1.2,
+    borderColor: 'rgba(255,59,154,0.45)',
+    padding: 10,
+    marginBottom: 12,
+  },
+  existingThumb: {
+    width: 44,
+    height: 58,
+    borderRadius: 10,
+    backgroundColor: '#0B0B10',
+  },
+  existingThumbFallback: {
+    width: 44,
+    height: 58,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  existingName: {
+    color: '#FFFFFF',
+    fontSize: 14.5,
+    fontWeight: '900',
+  },
+  existingSub: {
+    color: '#D1D5DB',
+    fontSize: 10.5,
+    marginTop: 1,
+  },
+  slotQuickRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 5,
+    marginTop: 6,
+  },
+  slotQuickChip: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 7,
+    backgroundColor: '#242038',
+    borderWidth: 1,
+    borderColor: '#3B3656',
+  },
+  slotQuickChipActive: {
+    borderColor: PINK,
+    backgroundColor: PINK_SOFT,
+  },
+  slotQuickText: {
+    color: '#F3F4F6',
+    fontSize: 9.5,
+    fontWeight: '700',
+  },
+  changeLink: {
+    color: '#FF7AC2',
+    fontSize: 12,
+    fontWeight: '800',
+    paddingHorizontal: 4,
+  },
+  faceRefCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#131320',
+    borderRadius: 16,
+    borderWidth: 1.1,
+    borderColor: '#2A2A42',
+    padding: 11,
+    marginBottom: 18,
+  },
+  faceRefLeft: {
+    width: 56,
+    height: 74,
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: '#1C1C2D',
+    borderWidth: 1,
+    borderColor: 'rgba(255,59,154,0.35)',
+  },
+  faceRefThumb: {
+    width: '100%',
+    height: '100%',
+  },
+  faceRefPlaceholder: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  faceRefPhText: {
+    color: '#9CA3AF',
+    fontSize: 9.5,
+    fontWeight: '700',
+  },
+  faceRefTitle: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '800',
+  },
+  faceLockPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: PINK,
+    borderRadius: 999,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  faceLockPillText: {
+    color: '#FFFFFF',
+    fontSize: 8.5,
+    fontWeight: '900',
+    letterSpacing: 0.4,
+  },
+  faceRefSub: {
+    color: '#9CA3AF',
+    fontSize: 11,
+    lineHeight: 15,
+    marginTop: 2,
+  },
+  faceRefBtnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 8,
+  },
+  faceRefBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#1B1B2C',
+    borderWidth: 1,
+    borderColor: '#2F2F48',
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+  },
+  faceRefBtnText: {
+    color: '#E5E7EB',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  faceLockStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 10,
+    backgroundColor: '#1D1226',
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: 'rgba(255,59,154,0.45)',
+    padding: 8,
+  },
+  faceLockMiniThumb: {
+    width: 34,
+    height: 44,
+    borderRadius: 8,
+    backgroundColor: '#0B0B10',
+  },
+  faceLockStripTitle: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  faceLockStripSub: {
+    color: '#F9A8D4',
+    fontSize: 10,
+    marginTop: 1,
+  },
+  saveSlotsCard: {
+    marginTop: 12,
+    backgroundColor: '#131320',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#2B2B42',
+    padding: 11,
+  },
+  saveSlotsTitle: {
+    color: '#9CA3AF',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+    marginBottom: 8,
+  },
+  saveSlotsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+  },
+  slotToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: '#1B1B2B',
+    borderWidth: 1,
+    borderColor: '#2E2E46',
+  },
+  slotToggleActive: {
+    borderColor: PINK,
+    backgroundColor: 'rgba(255,59,154,0.14)',
+  },
+  slotToggleText: {
+    color: '#9CA3AF',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  slotToggleTextActive: {
+    color: '#FFFFFF',
+    fontWeight: '800',
   },
   headingRow: {
     flexDirection: 'row',

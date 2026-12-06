@@ -1637,3 +1637,53 @@ export async function getCloudinaryUsage(
   } catch {}
   return { data: null, error: lastErr || 'Could not reach server' };
 }
+
+/**
+ * 2-Step Face Lock helper: calls Render backend POST /api/face-swap
+ * and polls GET /api/face-swap/result/:jobId until done or timeout.
+ */
+export async function runServerFaceSwap(
+  faceUrl: string,
+  targetUrl: string,
+  hfToken?: string | null,
+  onStatus?: (msg: string) => void,
+  timeoutMs: number = 95000,
+): Promise<{ resultUrl: string }> {
+  const base = REPLIT_API || DEFAULT_BACKEND_URL;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (hfToken?.trim()) headers['x-hf-token'] = hfToken.trim();
+
+  onStatus?.('Face Lock start ஆகுது...');
+  const startRes = await fetch(`${base}/api/face-swap`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ face_url: faceUrl, target_url: targetUrl }),
+  });
+  if (!startRes.ok) {
+    const errText = await startRes.text().catch(() => '');
+    throw new Error(errText || `Face swap start failed (${startRes.status})`);
+  }
+  const { jobId } = (await startRes.json()) as { jobId?: string };
+  if (!jobId) throw new Error('Face swap jobId missing');
+
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 2500));
+    const pollRes = await fetch(`${base}/api/face-swap/result/${jobId}`);
+    if (!pollRes.ok) continue;
+    const job = (await pollRes.json()) as {
+      status?: string;
+      result_url?: string;
+      user_message?: string;
+      error?: string;
+    };
+    if (job.user_message) onStatus?.(job.user_message);
+    if (job.status === 'done' && job.result_url) {
+      return { resultUrl: job.result_url };
+    }
+    if (job.status === 'error') {
+      throw new Error(job.error || job.user_message || 'Face swap failed');
+    }
+  }
+  throw new Error('Face swap timeout — free server busy');
+}
