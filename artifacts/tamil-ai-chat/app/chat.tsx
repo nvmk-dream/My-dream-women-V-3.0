@@ -159,15 +159,8 @@ const BUILTIN_PHOTO_STYLES = [
   { id: 'normal',    label: 'Normal Photo',   prompt: 'normal photo, fully clothed, casual' },
   { id: 'nude',      label: 'Nude 🔞',        prompt: 'nude, fully naked, explicit' },
   { id: 'seminude',  label: 'Semi Nude',      prompt: 'semi nude, partially undressed' },
-  { id: 'breast',    label: 'Breast Show',    prompt: 'topless, showing breasts, bare chest' },
-  { id: 'halfbreast',label: 'Half Breast',    prompt: 'half breast visible, deep cleavage, low cut top' },
   { id: 'cleavage',  label: 'Cleavage',       prompt: 'deep cleavage, low neckline, cleavage showing' },
-  { id: 'lowneck',   label: 'Low Neckline',   prompt: 'low neckline, low cut dress, revealing neckline' },
-  { id: 'lingerie',  label: 'Lingerie',       prompt: 'wearing lingerie, bra and panties, underwear' },
-  { id: 'buttocks',  label: 'Buttocks',       prompt: 'showing buttocks, from behind, revealing buttocks' },
   { id: 'highslit',  label: 'High Slit',      prompt: 'high slit dress, thigh high slit, leg revealing slit' },
-  { id: 'seductive', label: 'Seductive',      prompt: 'seductive pose, alluring, provocative look' },
-  { id: 'wet',       label: 'Wet Clothes',    prompt: 'wet clothes, drenched, see through wet fabric' },
   { id: 'legs',      label: 'Legs Spread',    prompt: 'legs spread wide, revealing pose' },
   { id: 'saree',     label: 'Saree Tuck',     prompt: 'lifting saree up, revealing thighs, traditional saree' },
   { id: 'sleeping',  label: 'Sleeping',       prompt: 'sleeping pose, exposed, lying down' },
@@ -191,18 +184,14 @@ function detectPhotoStyle(
     { id: 'normal',     words: ['normal photo', 'normal pic', 'normal படம்', 'normal image', 'plain photo'] },
     { id: 'nude',       words: ['nude', 'naked', 'nakka', 'நக்கா', 'நிர்வாணம்', 'full naked', 'full nude', 'ஆடையில்லா'] },
     { id: 'seminude',   words: ['semi nude', 'semi-nude', 'seminude', 'half nude', 'half naked', 'partly naked', 'அரை நிர்வாண'] },
-    { id: 'breast',     words: ['breast', 'boobs', 'மார்பு', 'topless', 'bra இல்லாம', 'chest show', 'boob', 'மார்பக'] },
-    { id: 'seductive',  words: ['seductive', 'sexy pose', 'கவர்ச்சி', 'sexy look', 'alluring', 'provocative', 'seduce'] },
-    { id: 'wet',        words: ['wet clothes', 'wet dress', 'wet saree', 'wet sari', 'ஈரமான', 'wet cloth', '濡れた'] },
     { id: 'legs',       words: ['legs spread', 'leg spread', 'கால் விரி', 'spread legs', 'கால் பரப்பி', 'legs open'] },
     { id: 'saree',      words: ['saree', 'சேலை', 'saree lift', 'saree thooki', 'saree thuki', 'sari', 'தூக்கி', 'சேலை தூக்கி'] },
     { id: 'sleeping',   words: ['sleeping', 'படுக்க', 'படுத்து', 'pad photo', 'bed photo', 'lying down', 'தூங்கு', 'sleep pose'] },
-    { id: 'halfbreast', words: ['half breast', 'cleavage', 'deep cleavage', 'low cut', 'deep neck', 'முக்கால் மார்பு'] },
   ];
 
   // Check custom style labels dynamically
   for (const style of allStyles) {
-    if (!['normal', 'nude', 'seminude', 'breast', 'halfbreast', 'cleavage', 'lowneck', 'lingerie', 'buttocks', 'highslit', 'seductive', 'wet', 'legs', 'saree', 'sleeping'].includes(style.id) && t.includes(style.label.toLowerCase())) {
+    if (!['normal', 'nude', 'seminude', 'cleavage', 'highslit', 'legs', 'saree', 'sleeping'].includes(style.id) && t.includes(style.label.toLowerCase())) {
       return style.id;
     }
   }

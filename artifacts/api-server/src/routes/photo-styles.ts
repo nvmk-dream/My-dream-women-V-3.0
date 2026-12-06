@@ -27,15 +27,8 @@ const BUILTIN_STYLES: Array<Omit<StyleRow, "isActive">> = [
   ["normal", "Normal Photo", "normal photo, fully clothed, casual"],
   ["nude", "Nude 🔞", "nude, fully naked, explicit"],
   ["seminude", "Semi Nude", "semi nude, partially undressed"],
-  ["breast", "Breast Show", "topless, showing breasts, bare chest"],
-  ["halfbreast", "Half Breast", "half breast visible, deep cleavage, low cut top"],
   ["cleavage", "Cleavage", "deep cleavage, low neckline, cleavage showing"],
-  ["lowneck", "Low Neckline", "low neckline, low cut dress, revealing neckline"],
-  ["lingerie", "Lingerie", "wearing lingerie, bra and panties, underwear"],
-  ["buttocks", "Buttocks", "showing buttocks, from behind, revealing buttocks"],
   ["highslit", "High Slit", "high slit dress, thigh high slit, leg revealing slit"],
-  ["seductive", "Seductive", "seductive pose, alluring, provocative look"],
-  ["wet", "Wet Clothes", "wet clothes, drenched, see through wet fabric"],
   ["legs", "Legs Spread", "legs spread wide, revealing pose"],
   ["saree", "Saree Tuck", "lifting saree up, revealing thighs, traditional saree"],
   ["sleeping", "Sleeping", "sleeping pose, exposed, lying down"],
@@ -187,6 +180,10 @@ async function ensureSchema() {
         seeded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `)).then(async () => {
+      await database.execute(sql`
+        DELETE FROM photo_styles
+        WHERE id IN ('breast', 'halfbreast', 'lowneck', 'lingerie', 'buttocks', 'seductive', 'wet')
+      `);
       for (const s of BUILTIN_STYLES) {
         const seeded = await database.execute(sql`
           SELECT id FROM photo_style_builtin_seeds WHERE id = ${s.id} LIMIT 1

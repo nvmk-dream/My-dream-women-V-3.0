@@ -37,19 +37,12 @@ import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 
 const STYLE_TO_PROMPT: Record<string, string> = {
-  breast: 'topless, showing breasts, bare chest',
-  buttocks: 'showing buttocks, from behind, revealing pose',
   cleavage: 'deep cleavage, revealing neckline',
-  halfbreast: 'half breast visible, deep cleavage, low cut top',
   highslit: 'high slit dress, revealing thighs',
   legs: 'legs spread wide, revealing pose',
-  lingerie: 'wearing lingerie, seductive pose',
-  lowneck: 'low neckline, showing chest',
   normal: 'natural everyday photo, fully clothed',
   nude: 'nude, fully naked, explicit',
-  seductive: 'seductive pose, alluring, provocative look',
   seminude: 'semi-nude, partially clothed, revealing pose',
-  wet: 'wet clothes, drenched, see through wet fabric',
   sleeping: 'sleeping pose, exposed, lying down',
   saree: 'wearing a traditional saree, elegant drape',
 };

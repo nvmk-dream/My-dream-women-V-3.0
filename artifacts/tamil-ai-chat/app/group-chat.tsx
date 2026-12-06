@@ -16,8 +16,8 @@ import { ParamsStore } from '../context/params-store';
 import { requestPhotoVideoPermissionsAsync } from '../services/media-permissions';
 
 const STYLE_IDS = [
-  'normal','nude','seminude','breast','seductive',
-  'wet','legs','saree','sleeping','halfbreast',
+  'normal','nude','seminude',
+  'legs','saree','sleeping',
 ];
 
 interface Msg {
