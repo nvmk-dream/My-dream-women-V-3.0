@@ -55,6 +55,7 @@ import {
 import {
   CARD_BG,
   CARD_BORDER,
+  ChipImageActionModal,
   ColorSwatchRow,
   DetailPickerModal,
   HorizontalImageChipRow,
@@ -62,6 +63,7 @@ import {
   PINK,
   PINK_SOFT,
 } from '../components/WizardChipCards';
+import WizardChipCropModal, { deleteLocalChipFile } from '../components/WizardChipCropModal';
 import {
   createCloudinaryFolder,
   generateImage,
@@ -73,6 +75,7 @@ import {
 } from '../services/api';
 
 const TOTAL_STEPS = 6;
+const CUSTOM_CHIP_IMAGES_KEY = 'wizard_custom_chip_images_v1';
 const AGES = Array.from({ length: 28 }, (_, i) => 18 + i); // 18..45
 
 type GeneratedAvatar = {
@@ -109,6 +112,16 @@ export default function CreateCharacterWizardScreen() {
   const [saving, setSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState('');
   const [showCloudPicker, setShowCloudPicker] = useState(false);
+  const [cloudPickerTarget, setCloudPickerTarget] = useState<'avatar' | 'chip'>('avatar');
+  const [customChipImages, setCustomChipImages] = useState<Record<string, string>>({});
+  const [editImagesMode, setEditImagesMode] = useState(false);
+  const [ethnicityCols, setEthnicityCols] = useState<3 | 4>(3);
+  const [editingChip, setEditingChip] = useState<{ key: string; label: string } | null>(null);
+  const [cropSession, setCropSession] = useState<{
+    key: string;
+    label: string;
+    sourceUri: string;
+  } | null>(null);
 
   const contentWidth = Math.min(windowWidth, 640);
   const innerWidth = contentWidth - 32; // 16px horizontal padding
@@ -139,6 +152,15 @@ export default function CreateCharacterWizardScreen() {
         }
         if (!token && legacy) token = legacy;
         if (active) setHfToken(token?.trim() || null);
+      } catch {}
+      try {
+        const chipRaw = await AsyncStorage.getItem(CUSTOM_CHIP_IMAGES_KEY);
+        if (active && chipRaw) {
+          const parsed = JSON.parse(chipRaw);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            setCustomChipImages(parsed as Record<string, string>);
+          }
+        }
       } catch {}
     })();
     return () => {
@@ -275,6 +297,64 @@ export default function CreateCharacterWizardScreen() {
       Alert.alert('Gallery Error', e?.message || 'Photo select பண்ண முடியவில்லை.');
     }
   }, []);
+
+  const persistChipImages = useCallback(async (next: Record<string, string>) => {
+    setCustomChipImages(next);
+    await AsyncStorage.setItem(CUSTOM_CHIP_IMAGES_KEY, JSON.stringify(next)).catch(() => {});
+  }, []);
+
+  const handleOpenChipEditor = useCallback((chipKey: string, chipLabel: string) => {
+    setEditingChip({ key: chipKey, label: chipLabel });
+  }, []);
+
+  const handlePickChipFromGallery = useCallback(async () => {
+    const target = editingChip;
+    if (!target) return;
+    setEditingChip(null);
+    try {
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 1,
+      });
+      if (!res.canceled && res.assets?.[0]?.uri) {
+        setCropSession({
+          key: target.key,
+          label: target.label,
+          sourceUri: res.assets[0].uri,
+        });
+      }
+    } catch (e: any) {
+      Alert.alert('Gallery Error', e?.message || 'Image select பண்ண முடியவில்லை.');
+    }
+  }, [editingChip]);
+
+  const handlePickChipFromCloud = useCallback(() => {
+    if (!editingChip) return;
+    setCloudPickerTarget('chip');
+    setShowCloudPicker(true);
+  }, [editingChip]);
+
+  const handleRecropCurrentChip = useCallback(() => {
+    const target = editingChip;
+    if (!target) return;
+    const uri = customChipImages[target.key];
+    setEditingChip(null);
+    if (uri) {
+      setCropSession({ key: target.key, label: target.label, sourceUri: uri });
+    }
+  }, [editingChip, customChipImages]);
+
+  const handleResetChipImage = useCallback(async () => {
+    const target = editingChip;
+    if (!target) return;
+    setEditingChip(null);
+    const prevUri = customChipImages[target.key];
+    const next = { ...customChipImages };
+    delete next[target.key];
+    await persistChipImages(next);
+    await deleteLocalChipFile(prevUri);
+  }, [editingChip, customChipImages, persistChipImages]);
 
   const handleBringToLife = useCallback(async () => {
     if (saving) return;
@@ -462,8 +542,40 @@ export default function CreateCharacterWizardScreen() {
 
           {/* Step Heading */}
           <View style={styles.headingBox}>
-            <Text style={styles.headingTitle}>{headerMeta.title}</Text>
-            <Text style={styles.headingSub}>{headerMeta.subtitle}</Text>
+            <View style={styles.headingRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.headingTitle}>{headerMeta.title}</Text>
+                <Text style={styles.headingSub}>
+                  {step <= 4 && editImagesMode
+                    ? 'Tap any card to pick & crop 3:4 image'
+                    : headerMeta.subtitle}
+                </Text>
+              </View>
+              {step <= 4 && (
+                <TouchableOpacity
+                  activeOpacity={0.82}
+                  onPress={() => setEditImagesMode(v => !v)}
+                  style={[
+                    styles.editModePill,
+                    editImagesMode && styles.editModePillActive,
+                  ]}
+                >
+                  <Ionicons
+                    name={editImagesMode ? 'checkmark' : 'crop-outline'}
+                    size={13}
+                    color={editImagesMode ? '#FFFFFF' : '#7DD3FC'}
+                  />
+                  <Text
+                    style={[
+                      styles.editModePillText,
+                      editImagesMode && styles.editModePillTextActive,
+                    ]}
+                  >
+                    {editImagesMode ? 'Done' : 'Edit Photos'}
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
           </View>
 
           {/* Scrollable Step Body */}
@@ -510,23 +622,34 @@ export default function CreateCharacterWizardScreen() {
                 <View style={styles.styleCardRow}>
                   {STYLE_OPTIONS.map(opt => {
                     const selected = state.style === opt.id;
+                    const chipKey = `style:${opt.id}`;
+                    const customUri = customChipImages[chipKey];
                     return (
                       <TouchableOpacity
                         key={opt.id}
                         activeOpacity={0.85}
-                        onPress={() => patch('style', opt.id)}
+                        delayLongPress={300}
+                        onPress={() => {
+                          if (editImagesMode) {
+                            handleOpenChipEditor(chipKey, opt.label);
+                          } else {
+                            patch('style', opt.id);
+                          }
+                        }}
+                        onLongPress={() => handleOpenChipEditor(chipKey, opt.label)}
                         style={[
                           styles.styleCard,
                           {
                             width: styleCardWidth,
-                            height: Math.min(340, Math.round(styleCardWidth * 1.52)),
+                            height: Math.min(320, Math.round(styleCardWidth * (4 / 3))),
                           },
                           selected && styles.styleCardSelected,
+                          editImagesMode && styles.styleCardEditing,
                         ]}
                       >
                         <Image
-                          source={WIZARD_IMAGES[opt.imageKey]}
-                          style={StyleSheet.absoluteFill}
+                          source={customUri ? { uri: customUri } : WIZARD_IMAGES[opt.imageKey]}
+                          style={styles.fullBleedImage}
                           resizeMode="cover"
                         />
                         <LinearGradient
@@ -534,9 +657,14 @@ export default function CreateCharacterWizardScreen() {
                           locations={[0, 0.55, 1]}
                           style={StyleSheet.absoluteFill}
                         />
-                        {selected && (
+                        {selected && !editImagesMode && (
                           <View style={styles.styleCheckBadge}>
                             <Ionicons name="checkmark" size={16} color="#FFFFFF" />
+                          </View>
+                        )}
+                        {editImagesMode && (
+                          <View style={styles.styleEditBadge}>
+                            <Ionicons name="pencil" size={14} color="#FFFFFF" />
                           </View>
                         )}
                         <View style={styles.styleCardFooter}>
@@ -562,17 +690,34 @@ export default function CreateCharacterWizardScreen() {
             {/* STEP 2: ETHNICITY & SKIN TONE */}
             {step === 2 && (
               <View>
-                <Text style={styles.sectionLabel}>ETHNICITY</Text>
+                <View style={styles.sectionHeaderRow}>
+                  <Text style={[styles.sectionLabel, { marginBottom: 0 }]}>ETHNICITY</Text>
+                  <TouchableOpacity
+                    activeOpacity={0.8}
+                    onPress={() => setEthnicityCols(c => (c === 3 ? 4 : 3))}
+                    style={styles.gridToggleBtn}
+                  >
+                    <Ionicons name="grid-outline" size={12} color="#D1D5DB" />
+                    <Text style={styles.gridToggleText}>{ethnicityCols} Col</Text>
+                  </TouchableOpacity>
+                </View>
+                <Text style={styles.chipHintText}>
+                  Long-press any card (or tap Edit Photos) to set Gallery / Cloud 3:4 photo
+                </Text>
                 <ImageChipGrid
                   options={ETHNICITY_OPTIONS}
                   selectedId={state.ethnicityId}
                   onSelect={id => patch('ethnicityId', id)}
-                  columns={4}
+                  columns={ethnicityCols}
                   wizardStyle={state.style}
-                  cardWidth={chip4Width}
+                  cardWidth={ethnicityCols === 3 ? chip3Width : chip4Width}
                   customValue={state.customEthnicity}
                   onCustomChange={t => patch('customEthnicity', t)}
                   customPlaceholder="e.g. Malayali, Sri Lankan Tamil..."
+                  categoryPrefix="ethnicity"
+                  customImages={customChipImages}
+                  editImagesMode={editImagesMode}
+                  onEditChipImage={handleOpenChipEditor}
                 />
 
                 <Text style={[styles.sectionLabel, { marginTop: 22 }]}>SKIN TONE</Text>
@@ -598,6 +743,10 @@ export default function CreateCharacterWizardScreen() {
                   customValue={state.customHairStyle}
                   onCustomChange={t => patch('customHairStyle', t)}
                   customPlaceholder="e.g. Side braid with flowers..."
+                  categoryPrefix="hair"
+                  customImages={customChipImages}
+                  editImagesMode={editImagesMode}
+                  onEditChipImage={handleOpenChipEditor}
                 />
 
                 <Text style={[styles.sectionLabel, { marginTop: 20 }]}>HAIR COLOR</Text>
@@ -627,6 +776,10 @@ export default function CreateCharacterWizardScreen() {
                   columns={4}
                   wizardStyle={state.style}
                   cardWidth={chip4Width}
+                  categoryPrefix="body"
+                  customImages={customChipImages}
+                  editImagesMode={editImagesMode}
+                  onEditChipImage={handleOpenChipEditor}
                 />
 
                 <Text style={[styles.sectionLabel, { marginTop: 20 }]}>BUST / UPPER BUILD</Text>
@@ -635,6 +788,10 @@ export default function CreateCharacterWizardScreen() {
                   selectedId={state.upperBuildId}
                   onSelect={id => patch('upperBuildId', id)}
                   wizardStyle={state.style}
+                  categoryPrefix="upper"
+                  customImages={customChipImages}
+                  editImagesMode={editImagesMode}
+                  onEditChipImage={handleOpenChipEditor}
                 />
 
                 <Text style={[styles.sectionLabel, { marginTop: 20 }]}>HIP / LOWER BUILD</Text>
@@ -643,6 +800,10 @@ export default function CreateCharacterWizardScreen() {
                   selectedId={state.lowerBuildId}
                   onSelect={id => patch('lowerBuildId', id)}
                   wizardStyle={state.style}
+                  categoryPrefix="lower"
+                  customImages={customChipImages}
+                  editImagesMode={editImagesMode}
+                  onEditChipImage={handleOpenChipEditor}
                 />
 
                 <Text style={[styles.sectionLabel, { marginTop: 20 }]}>DEFAULT OUTFIT</Text>
@@ -656,6 +817,10 @@ export default function CreateCharacterWizardScreen() {
                   customValue={state.customOutfit}
                   onCustomChange={t => patch('customOutfit', t)}
                   customPlaceholder="e.g. Red bridal saree, white hoodie..."
+                  categoryPrefix="outfit"
+                  customImages={customChipImages}
+                  editImagesMode={editImagesMode}
+                  onEditChipImage={handleOpenChipEditor}
                 />
               </View>
             )}
@@ -904,7 +1069,10 @@ export default function CreateCharacterWizardScreen() {
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.sourceBtn}
-                    onPress={() => setShowCloudPicker(true)}
+                    onPress={() => {
+                      setCloudPickerTarget('avatar');
+                      setShowCloudPicker(true);
+                    }}
                   >
                     <Ionicons name="cloud-outline" size={15} color="#34D399" />
                     <Text style={styles.sourceBtnText}>Cloud</Text>
@@ -1053,19 +1221,65 @@ export default function CreateCharacterWizardScreen() {
         }}
       />
 
-      {/* Cloud Avatar Picker Modal */}
+      {/* Chip Image Action Sheet */}
+      <ChipImageActionModal
+        visible={!!editingChip && !showCloudPicker}
+        chipLabel={editingChip?.label || ''}
+        currentCustomUri={editingChip ? customChipImages[editingChip.key] : undefined}
+        onClose={() => setEditingChip(null)}
+        onPickGallery={handlePickChipFromGallery}
+        onPickCloud={handlePickChipFromCloud}
+        onRecropCurrent={handleRecropCurrentChip}
+        onResetDefault={handleResetChipImage}
+      />
+
+      {/* Interactive 3:4 Portrait Crop Modal */}
+      <WizardChipCropModal
+        visible={!!cropSession}
+        sourceUri={cropSession?.sourceUri ?? null}
+        chipKey={cropSession?.key ?? ''}
+        chipLabel={cropSession?.label ?? ''}
+        previousUri={cropSession ? customChipImages[cropSession.key] : undefined}
+        onCancel={() => setCropSession(null)}
+        onSaved={async savedUri => {
+          if (cropSession) {
+            const next = { ...customChipImages, [cropSession.key]: savedUri };
+            await persistChipImages(next);
+          }
+          setCropSession(null);
+        }}
+      />
+
+      {/* Cloud Picker Modal (shared by Step 6 avatar & chip image customization) */}
       <CloudAvatarPickerModal
         visible={showCloudPicker}
-        title="☁️ Select Avatar from Cloud"
-        targetSlot="main"
+        title={
+          cloudPickerTarget === 'chip' && editingChip
+            ? `☁️ Pick Photo — ${editingChip.label}`
+            : '☁️ Select Avatar from Cloud'
+        }
+        targetSlot={cloudPickerTarget === 'chip' ? 'sample' : 'main'}
         directSelect
-        onClose={() => setShowCloudPicker(false)}
-        onApply={result => {
-          setAvatar({
-            previewUri: result.localUri || result.url,
-            remoteUrl: result.url,
-          });
+        onClose={() => {
           setShowCloudPicker(false);
+          if (cloudPickerTarget === 'chip') setEditingChip(null);
+        }}
+        onApply={result => {
+          setShowCloudPicker(false);
+          if (cloudPickerTarget === 'chip' && editingChip) {
+            const target = editingChip;
+            setEditingChip(null);
+            setCropSession({
+              key: target.key,
+              label: target.label,
+              sourceUri: result.localUri || result.url,
+            });
+          } else {
+            setAvatar({
+              previewUri: result.localUri || result.url,
+              remoteUrl: result.url,
+            });
+          }
         }}
       />
     </SafeAreaView>
@@ -1158,6 +1372,89 @@ const styles = StyleSheet.create({
   headingBox: {
     paddingTop: 4,
     paddingBottom: 12,
+  },
+  headingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  editModePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 32,
+    paddingHorizontal: 11,
+    borderRadius: 999,
+    backgroundColor: '#122030',
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.45)',
+  },
+  editModePillActive: {
+    backgroundColor: '#0284C7',
+    borderColor: '#FFFFFF',
+  },
+  editModePillText: {
+    color: '#7DD3FC',
+    fontSize: 11.5,
+    fontWeight: '800',
+  },
+  editModePillTextActive: {
+    color: '#FFFFFF',
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  gridToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#171725',
+    borderWidth: 1,
+    borderColor: '#2B2B40',
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  gridToggleText: {
+    color: '#D1D5DB',
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  chipHintText: {
+    color: '#9CA3AF',
+    fontSize: 11,
+    marginBottom: 10,
+  },
+  fullBleedImage: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    width: undefined,
+    height: undefined,
+  },
+  styleCardEditing: {
+    borderColor: '#38BDF8',
+    borderStyle: 'dashed',
+    borderWidth: 2,
+  },
+  styleEditBadge: {
+    position: 'absolute',
+    top: 12,
+    right: 12,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#0284C7',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
   },
   headingTitle: {
     color: '#FFFFFF',

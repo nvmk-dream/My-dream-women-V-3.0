@@ -35,6 +35,10 @@ type ImageChipGridProps = {
   customValue?: string;
   onCustomChange?: (text: string) => void;
   customPlaceholder?: string;
+  categoryPrefix?: string;
+  customImages?: Record<string, string>;
+  editImagesMode?: boolean;
+  onEditChipImage?: (chipKey: string, chipLabel: string) => void;
 };
 
 export function ImageChipGrid({
@@ -47,8 +51,13 @@ export function ImageChipGrid({
   customValue,
   onCustomChange,
   customPlaceholder = 'Type custom option...',
+  categoryPrefix,
+  customImages,
+  editImagesMode = false,
+  onEditChipImage,
 }: ImageChipGridProps) {
-  const cardHeight = Math.round(cardWidth * (columns === 3 ? 1.18 : 1.24));
+  // Exact 3:4 portrait aspect ratio so cropped photos fit edge-to-edge without distortion
+  const cardHeight = Math.round(cardWidth * (4 / 3));
   const showCustomInput = selectedId === 'custom' && !!onCustomChange;
 
   return (
@@ -56,46 +65,96 @@ export function ImageChipGrid({
       <View style={styles.gridWrap}>
         {options.map(opt => {
           const selected = opt.id === selectedId;
-          const imgSrc =
+          const chipKey = categoryPrefix ? `${categoryPrefix}:${opt.id}` : opt.id;
+          const customUri = customImages?.[chipKey];
+          const defaultSrc =
             wizardStyle === 'anime' && opt.imageKey === 'realistic'
               ? WIZARD_IMAGES.anime
               : WIZARD_IMAGES[opt.imageKey];
+          const imgSrc = customUri ? { uri: customUri } : defaultSrc;
+
+          const canEdit = !!onEditChipImage && !opt.isCustom;
+
           return (
             <TouchableOpacity
               key={opt.id}
-              activeOpacity={0.82}
-              onPress={() => onSelect(opt.id)}
+              activeOpacity={0.84}
+              delayLongPress={300}
+              onPress={() => {
+                if (editImagesMode && canEdit) {
+                  onEditChipImage(chipKey, opt.label);
+                } else {
+                  onSelect(opt.id);
+                }
+              }}
+              onLongPress={() => {
+                if (canEdit) {
+                  onEditChipImage(chipKey, opt.label);
+                }
+              }}
               style={[
                 styles.chipCard,
                 { width: cardWidth, height: cardHeight },
                 selected && styles.chipCardSelected,
+                editImagesMode && canEdit && styles.chipCardEditing,
               ]}
             >
-              <Image source={imgSrc} style={styles.chipImage} resizeMode="cover" />
-              <View style={[StyleSheet.absoluteFill, { backgroundColor: opt.tint }]} />
+              {/* Unpadded full-bleed media layer */}
+              <View style={styles.chipMediaLayer}>
+                <Image
+                  source={imgSrc}
+                  style={styles.chipImage}
+                  resizeMode="cover"
+                />
+                {!customUri && (
+                  <View style={[StyleSheet.absoluteFill, { backgroundColor: opt.tint }]} />
+                )}
+                <LinearGradient
+                  colors={['transparent', 'rgba(10,10,16,0.28)', 'rgba(8,8,14,0.92)']}
+                  locations={[0.45, 0.72, 1]}
+                  style={StyleSheet.absoluteFill}
+                />
+              </View>
+
               {opt.isCustom && (
-                <View style={styles.customPlusWrap}>
+                <View style={styles.customPlusWrap} pointerEvents="none">
                   <View style={styles.customPlusCircle}>
                     <Ionicons name="add" size={20} color="#fff" />
                   </View>
                 </View>
               )}
-              <LinearGradient
-                colors={['transparent', 'rgba(10,10,16,0.35)', 'rgba(8,8,14,0.92)']}
-                locations={[0.35, 0.65, 1]}
-                style={StyleSheet.absoluteFill}
-              />
-              {selected && (
-                <View style={styles.checkBadge}>
+
+              {selected && !editImagesMode && (
+                <View style={styles.checkBadge} pointerEvents="none">
                   <Ionicons name="checkmark" size={12} color="#fff" />
                 </View>
               )}
-              <Text
-                style={[styles.chipLabel, selected && styles.chipLabelSelected]}
-                numberOfLines={2}
-              >
-                {opt.label}
-              </Text>
+
+              {editImagesMode && canEdit && (
+                <View style={styles.editBadge} pointerEvents="none">
+                  <Ionicons name="pencil" size={11} color="#fff" />
+                </View>
+              )}
+
+              {!!customUri && !editImagesMode && (
+                <View style={styles.customDotBadge} pointerEvents="none">
+                  <Ionicons name="image" size={9} color="#fff" />
+                </View>
+              )}
+
+              {/* Separate label overlay so padding never shifts the background Image */}
+              <View style={styles.chipLabelOverlay} pointerEvents="none">
+                <Text
+                  style={[
+                    styles.chipLabel,
+                    columns === 3 && styles.chipLabelLarge,
+                    selected && styles.chipLabelSelected,
+                  ]}
+                  numberOfLines={2}
+                >
+                  {opt.label}
+                </Text>
+              </View>
             </TouchableOpacity>
           );
         })}
@@ -123,6 +182,10 @@ type HorizontalImageChipRowProps = {
   onSelect: (id: string) => void;
   wizardStyle?: WizardStyle;
   chipWidth?: number;
+  categoryPrefix?: string;
+  customImages?: Record<string, string>;
+  editImagesMode?: boolean;
+  onEditChipImage?: (chipKey: string, chipLabel: string) => void;
 };
 
 export function HorizontalImageChipRow({
@@ -130,9 +193,14 @@ export function HorizontalImageChipRow({
   selectedId,
   onSelect,
   wizardStyle = 'realistic',
-  chipWidth = 86,
+  chipWidth = 90,
+  categoryPrefix,
+  customImages,
+  editImagesMode = false,
+  onEditChipImage,
 }: HorizontalImageChipRowProps) {
-  const chipHeight = Math.round(chipWidth * 1.18);
+  // Exact 3:4 portrait ratio
+  const chipHeight = Math.round(chipWidth * (4 / 3));
   return (
     <ScrollView
       horizontal
@@ -141,40 +209,187 @@ export function HorizontalImageChipRow({
     >
       {options.map(opt => {
         const selected = opt.id === selectedId;
-        const imgSrc =
+        const chipKey = categoryPrefix ? `${categoryPrefix}:${opt.id}` : opt.id;
+        const customUri = customImages?.[chipKey];
+        const defaultSrc =
           wizardStyle === 'anime' && opt.imageKey === 'realistic'
             ? WIZARD_IMAGES.anime
             : WIZARD_IMAGES[opt.imageKey];
+        const imgSrc = customUri ? { uri: customUri } : defaultSrc;
+        const canEdit = !!onEditChipImage && !opt.isCustom;
+
         return (
           <TouchableOpacity
             key={opt.id}
-            activeOpacity={0.82}
-            onPress={() => onSelect(opt.id)}
+            activeOpacity={0.84}
+            delayLongPress={300}
+            onPress={() => {
+              if (editImagesMode && canEdit) {
+                onEditChipImage(chipKey, opt.label);
+              } else {
+                onSelect(opt.id);
+              }
+            }}
+            onLongPress={() => {
+              if (canEdit) onEditChipImage(chipKey, opt.label);
+            }}
             style={[
               styles.chipCard,
               { width: chipWidth, height: chipHeight },
               selected && styles.chipCardSelected,
+              editImagesMode && canEdit && styles.chipCardEditing,
             ]}
           >
-            <Image source={imgSrc} style={styles.chipImage} resizeMode="cover" />
-            <View style={[StyleSheet.absoluteFill, { backgroundColor: opt.tint }]} />
-            <LinearGradient
-              colors={['transparent', 'rgba(8,8,14,0.92)']}
-              locations={[0.45, 1]}
-              style={StyleSheet.absoluteFill}
-            />
-            {selected && (
-              <View style={styles.checkBadge}>
+            <View style={styles.chipMediaLayer}>
+              <Image source={imgSrc} style={styles.chipImage} resizeMode="cover" />
+              {!customUri && (
+                <View style={[StyleSheet.absoluteFill, { backgroundColor: opt.tint }]} />
+              )}
+              <LinearGradient
+                colors={['transparent', 'rgba(8,8,14,0.92)']}
+                locations={[0.5, 1]}
+                style={StyleSheet.absoluteFill}
+              />
+            </View>
+
+            {selected && !editImagesMode && (
+              <View style={styles.checkBadge} pointerEvents="none">
                 <Ionicons name="checkmark" size={12} color="#fff" />
               </View>
             )}
-            <Text style={[styles.chipLabel, selected && styles.chipLabelSelected]} numberOfLines={1}>
-              {opt.label}
-            </Text>
+            {editImagesMode && canEdit && (
+              <View style={styles.editBadge} pointerEvents="none">
+                <Ionicons name="pencil" size={11} color="#fff" />
+              </View>
+            )}
+            {!!customUri && !editImagesMode && (
+              <View style={styles.customDotBadge} pointerEvents="none">
+                <Ionicons name="image" size={9} color="#fff" />
+              </View>
+            )}
+
+            <View style={styles.chipLabelOverlay} pointerEvents="none">
+              <Text style={[styles.chipLabel, selected && styles.chipLabelSelected]} numberOfLines={1}>
+                {opt.label}
+              </Text>
+            </View>
           </TouchableOpacity>
         );
       })}
     </ScrollView>
+  );
+}
+
+type ChipImageActionModalProps = {
+  visible: boolean;
+  chipLabel: string;
+  currentCustomUri?: string;
+  onClose: () => void;
+  onPickGallery: () => void;
+  onPickCloud: () => void;
+  onRecropCurrent?: () => void;
+  onResetDefault: () => void;
+};
+
+export function ChipImageActionModal({
+  visible,
+  chipLabel,
+  currentCustomUri,
+  onClose,
+  onPickGallery,
+  onPickCloud,
+  onRecropCurrent,
+  onResetDefault,
+}: ChipImageActionModalProps) {
+  if (!visible) return null;
+
+  return (
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+      <Pressable style={styles.modalBackdrop} onPress={onClose}>
+        <Pressable style={styles.modalSheet} onPress={() => {}}>
+          <View style={styles.modalHandle} />
+          <View style={styles.modalHeader}>
+            <View style={[styles.modalIconWrap, { backgroundColor: PINK_SOFT }]}>
+              <Ionicons name="crop-outline" size={19} color={PINK} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.modalTitle}>{chipLabel} — Chip Image</Text>
+              <Text style={styles.modalSub}>Auto 3:4 portrait crop • Saved on device</Text>
+            </View>
+            <TouchableOpacity onPress={onClose} style={styles.modalCloseBtn}>
+              <Ionicons name="close" size={20} color="#9CA3AF" />
+            </TouchableOpacity>
+          </View>
+
+          {!!currentCustomUri && (
+            <View style={styles.actionPreviewRow}>
+              <Image
+                source={{ uri: currentCustomUri }}
+                style={styles.actionPreviewThumb}
+                resizeMode="cover"
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.actionPreviewTitle}>Custom image set ✓</Text>
+                <Text style={styles.actionPreviewHint}>
+                  உங்கள் phone-லேயே 3:4 size-ல் save செய்யப்பட்டுள்ளது.
+                </Text>
+              </View>
+            </View>
+          )}
+
+          <TouchableOpacity style={styles.actionRowBtn} activeOpacity={0.82} onPress={onPickGallery}>
+            <View style={[styles.actionRowIcon, { backgroundColor: 'rgba(56,189,248,0.16)' }]}>
+              <Ionicons name="images-outline" size={20} color="#38BDF8" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.actionRowTitle}>Choose from Phone Gallery</Text>
+              <Text style={styles.actionRowSub}>Interactive 3:4 crop tool-உடன் set ஆகும்</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color="#6B7280" />
+          </TouchableOpacity>
+
+          <TouchableOpacity style={styles.actionRowBtn} activeOpacity={0.82} onPress={onPickCloud}>
+            <View style={[styles.actionRowIcon, { backgroundColor: 'rgba(52,211,153,0.16)' }]}>
+              <Ionicons name="cloud-outline" size={20} color="#34D399" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.actionRowTitle}>Choose from My Cloud</Text>
+              <Text style={styles.actionRowSub}>AI Girls Cloud / Avatars-லிருந்து 3:4 crop</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color="#6B7280" />
+          </TouchableOpacity>
+
+          {!!currentCustomUri && !!onRecropCurrent && (
+            <TouchableOpacity style={styles.actionRowBtn} activeOpacity={0.82} onPress={onRecropCurrent}>
+              <View style={[styles.actionRowIcon, { backgroundColor: 'rgba(192,132,252,0.16)' }]}>
+                <Ionicons name="crop" size={20} color="#C084FC" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.actionRowTitle}>Adjust 3:4 Crop</Text>
+                <Text style={styles.actionRowSub}>இருக்கும் image-ஐ zoom / reposition செய்ய</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color="#6B7280" />
+            </TouchableOpacity>
+          )}
+
+          {!!currentCustomUri && (
+            <TouchableOpacity
+              style={[styles.actionRowBtn, styles.actionRowDanger]}
+              activeOpacity={0.82}
+              onPress={onResetDefault}
+            >
+              <View style={[styles.actionRowIcon, { backgroundColor: 'rgba(244,63,94,0.16)' }]}>
+                <Ionicons name="refresh-outline" size={20} color="#FB7185" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.actionRowTitle, { color: '#FDA4AF' }]}>Reset to Default</Text>
+                <Text style={styles.actionRowSub}>Custom image-ஐ நீக்கி default வைக்க</Text>
+              </View>
+            </TouchableOpacity>
+          )}
+        </Pressable>
+      </Pressable>
+    </Modal>
   );
 }
 
@@ -342,12 +557,9 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     overflow: 'hidden',
     backgroundColor: CARD_BG,
-    borderWidth: 1.4,
+    borderWidth: 1.5,
     borderColor: '#262638',
-    justifyContent: 'flex-end',
-    alignItems: 'center',
-    paddingHorizontal: 4,
-    paddingBottom: 7,
+    position: 'relative',
   },
   chipCardSelected: {
     borderColor: PINK,
@@ -358,23 +570,76 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 0 },
     elevation: 6,
   },
+  chipCardEditing: {
+    borderColor: '#38BDF8',
+    borderStyle: 'dashed',
+    borderWidth: 1.8,
+  },
+  chipMediaLayer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    overflow: 'hidden',
+  },
   chipImage: {
-    ...StyleSheet.absoluteFillObject,
-    width: '100%',
-    height: '100%',
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    width: undefined,
+    height: undefined,
+  },
+  chipLabelOverlay: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: 5,
+    paddingBottom: 7,
+    paddingTop: 10,
+    alignItems: 'center',
   },
   checkBadge: {
     position: 'absolute',
-    top: 5,
-    right: 5,
-    width: 19,
-    height: 19,
+    top: 6,
+    right: 6,
+    width: 20,
+    height: 20,
     borderRadius: 10,
     backgroundColor: PINK,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1.5,
     borderColor: '#FFFFFF',
+  },
+  editBadge: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: '#0284C7',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+  },
+  customDotBadge: {
+    position: 'absolute',
+    top: 6,
+    left: 6,
+    width: 17,
+    height: 17,
+    borderRadius: 9,
+    backgroundColor: 'rgba(11,11,16,0.72)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.4)',
   },
   customPlusWrap: {
     ...StyleSheet.absoluteFillObject,
@@ -383,10 +648,10 @@ const styles = StyleSheet.create({
     paddingBottom: 14,
   },
   customPlusCircle: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: 'rgba(255, 59, 154, 0.78)',
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(255, 59, 154, 0.82)',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
@@ -398,9 +663,13 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 0.35,
     textAlign: 'center',
-    textShadowColor: 'rgba(0,0,0,0.85)',
-    textShadowRadius: 4,
+    textShadowColor: 'rgba(0,0,0,0.9)',
+    textShadowRadius: 5,
     textShadowOffset: { width: 0, height: 1 },
+  },
+  chipLabelLarge: {
+    fontSize: 11,
+    letterSpacing: 0.45,
   },
   chipLabelSelected: {
     color: '#FFFFFF',
@@ -465,7 +734,7 @@ const styles = StyleSheet.create({
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.72)',
+    backgroundColor: 'rgba(0,0,0,0.74)',
     justifyContent: 'flex-end',
   },
   modalSheet: {
@@ -473,7 +742,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     paddingHorizontal: 18,
-    paddingBottom: 24,
+    paddingBottom: 26,
     paddingTop: 10,
     borderTopWidth: 1,
     borderColor: '#2B2B40',
@@ -515,6 +784,65 @@ const styles = StyleSheet.create({
     backgroundColor: '#1F1F2E',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  actionPreviewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#1A1A29',
+    borderRadius: 14,
+    padding: 10,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255,59,154,0.35)',
+  },
+  actionPreviewThumb: {
+    width: 48,
+    height: 64,
+    borderRadius: 10,
+    backgroundColor: '#0B0B10',
+  },
+  actionPreviewTitle: {
+    color: '#FFFFFF',
+    fontSize: 13.5,
+    fontWeight: '800',
+  },
+  actionPreviewHint: {
+    color: '#9CA3AF',
+    fontSize: 11.5,
+    marginTop: 2,
+  },
+  actionRowBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#1A1A28',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 9,
+    borderWidth: 1,
+    borderColor: '#28283E',
+  },
+  actionRowDanger: {
+    borderColor: 'rgba(244,63,94,0.3)',
+    backgroundColor: 'rgba(244,63,94,0.08)',
+  },
+  actionRowIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  actionRowTitle: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  actionRowSub: {
+    color: '#9CA3AF',
+    fontSize: 11.5,
+    marginTop: 1,
   },
   pillGrid: {
     flexDirection: 'row',
