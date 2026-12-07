@@ -70,6 +70,7 @@ import WizardChipCropModal, { deleteLocalChipFile } from '../components/WizardCh
 import {
   createCloudinaryFolder,
   generateImage,
+  getCloudinaryMeta,
   generateImageHuggingFace,
   runServerFaceSwap,
   setCloudinaryMeta,
@@ -80,6 +81,8 @@ import {
 
 const TOTAL_STEPS = 6;
 const CUSTOM_CHIP_IMAGES_KEY = 'wizard_custom_chip_images_v1';
+const CUSTOM_CHIP_CLOUD_KEY = 'wizard_custom_chip_cloud_v1';
+const CHIPS_CLOUDINARY_FOLDER = 'my-girls/chips-image';
 
 function avProfileHash(uri: string) {
   return uri.replace(/[^a-zA-Z0-9]/g, '').slice(-24);
@@ -163,6 +166,10 @@ export default function CreateCharacterWizardScreen() {
   const [saveToMain, setSaveToMain] = useState(!initialEditId);
   const [saveToReflection, setSaveToReflection] = useState(true);
   const [customChipImages, setCustomChipImages] = useState<Record<string, string>>({});
+  const [customChipCloudUrls, setCustomChipCloudUrls] = useState<Record<string, string>>({});
+  const [chipSyncStatus, setChipSyncStatus] = useState<string>('');
+  const chipCloudRef = useRef<Record<string, string>>({});
+  chipCloudRef.current = customChipCloudUrls;
   const [editImagesMode, setEditImagesMode] = useState(false);
   const [ethnicityCols, setEthnicityCols] = useState<3 | 4>(3);
   const [editingChip, setEditingChip] = useState<{ key: string; label: string } | null>(null);
@@ -204,13 +211,106 @@ export default function CreateCharacterWizardScreen() {
         if (active) setHfToken(token?.trim() || null);
       } catch {}
       try {
-        const chipRaw = await AsyncStorage.getItem(CUSTOM_CHIP_IMAGES_KEY);
-        if (active && chipRaw) {
-          const parsed = JSON.parse(chipRaw);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            setCustomChipImages(parsed as Record<string, string>);
+        const [chipRaw, cloudRaw] = await Promise.all([
+          AsyncStorage.getItem(CUSTOM_CHIP_IMAGES_KEY),
+          AsyncStorage.getItem(CUSTOM_CHIP_CLOUD_KEY),
+        ]);
+        const localMap: Record<string, string> =
+          chipRaw ? (JSON.parse(chipRaw) as Record<string, string>) : {};
+        let cloudMap: Record<string, string> =
+          cloudRaw ? (JSON.parse(cloudRaw) as Record<string, string>) : {};
+        if (!localMap || typeof localMap !== 'object' || Array.isArray(localMap)) {
+          throw new Error('bad local map');
+        }
+        if (!cloudMap || typeof cloudMap !== 'object' || Array.isArray(cloudMap)) {
+          cloudMap = {};
+        }
+
+        // Validate local file:// paths; fall back to cached Cloudinary URL if missing
+        const validated: Record<string, string> = {};
+        for (const [k, uri] of Object.entries(localMap)) {
+          if (!uri) continue;
+          if (uri.startsWith('http://') || uri.startsWith('https://')) {
+            validated[k] = uri;
+            if (!cloudMap[k]) cloudMap[k] = uri;
+          } else {
+            const info = await FileSystem.getInfoAsync(uri).catch(() => ({ exists: false }));
+            if (info.exists) {
+              validated[k] = uri;
+            } else if (cloudMap[k]) {
+              validated[k] = cloudMap[k];
+            }
           }
         }
+        for (const [k, url] of Object.entries(cloudMap)) {
+          if (!validated[k] && url) validated[k] = url;
+        }
+        if (active) {
+          setCustomChipImages(validated);
+          setCustomChipCloudUrls(cloudMap);
+          chipCloudRef.current = cloudMap;
+        }
+
+        // Restore permanent chip images from Cloudinary meta (survives uninstall / reinstall!)
+        getCloudinaryMeta(CUSTOM_CHIP_IMAGES_KEY)
+          .then(async remote => {
+            if (!active || !remote || typeof remote !== 'object' || Array.isArray(remote)) return;
+            const remoteMap = remote as Record<string, string>;
+            const mergedCloud = { ...remoteMap, ...cloudMap };
+            const mergedDisplay = { ...validated };
+            let changed = false;
+            for (const [k, url] of Object.entries(remoteMap)) {
+              if (typeof url !== 'string' || !url.startsWith('http')) continue;
+              if (!mergedDisplay[k]) {
+                mergedDisplay[k] = url;
+                changed = true;
+              }
+              if (cloudMap[k] !== url) {
+                mergedCloud[k] = cloudMap[k] || url;
+                changed = true;
+              }
+            }
+            if (changed && active) {
+              setCustomChipImages(mergedDisplay);
+              setCustomChipCloudUrls(mergedCloud);
+              chipCloudRef.current = mergedCloud;
+              await Promise.all([
+                AsyncStorage.setItem(CUSTOM_CHIP_IMAGES_KEY, JSON.stringify(mergedDisplay)),
+                AsyncStorage.setItem(CUSTOM_CHIP_CLOUD_KEY, JSON.stringify(mergedCloud)),
+              ]).catch(() => {});
+            }
+
+            // Quietly upload any previously offline local-only chip images to my-girls/chips-image
+            const pendingKeys = Object.keys(mergedDisplay).filter(
+              k => mergedDisplay[k] && !mergedDisplay[k].startsWith('http') && !mergedCloud[k],
+            );
+            if (pendingKeys.length > 0 && active) {
+              createCloudinaryFolder(CHIPS_CLOUDINARY_FOLDER).catch(() => {});
+              const updatedCloud = { ...mergedCloud };
+              let uploadedAny = false;
+              for (const k of pendingKeys) {
+                try {
+                  const up = await uploadUriToCloudinary(
+                    mergedDisplay[k],
+                    'image/jpeg',
+                    CHIPS_CLOUDINARY_FOLDER,
+                  );
+                  if (up.url) {
+                    updatedCloud[k] = up.url;
+                    uploadedAny = true;
+                    trackCloudinaryUpload(CHIPS_CLOUDINARY_FOLDER, up.public_id, up.url).catch(() => {});
+                  }
+                } catch {}
+              }
+              if (uploadedAny && active) {
+                setCustomChipCloudUrls(updatedCloud);
+                chipCloudRef.current = updatedCloud;
+                await AsyncStorage.setItem(CUSTOM_CHIP_CLOUD_KEY, JSON.stringify(updatedCloud)).catch(() => {});
+                setCloudinaryMeta(CUSTOM_CHIP_IMAGES_KEY, updatedCloud).catch(() => {});
+              }
+            }
+          })
+          .catch(() => {});
       } catch {}
       try {
         const customRaw = await AsyncStorage.getItem('custom_personas_v1');
@@ -553,6 +653,28 @@ export default function CreateCharacterWizardScreen() {
     await AsyncStorage.setItem(CUSTOM_CHIP_IMAGES_KEY, JSON.stringify(next)).catch(() => {});
   }, []);
 
+  const backupChipImageToCloudinary = useCallback(async (chipKey: string, localUri: string) => {
+    setChipSyncStatus('☁️ Cloudinary-ல் save ஆகுது...');
+    try {
+      createCloudinaryFolder(CHIPS_CLOUDINARY_FOLDER).catch(() => {});
+      const up = await uploadUriToCloudinary(localUri, 'image/jpeg', CHIPS_CLOUDINARY_FOLDER);
+      if (up.url) {
+        trackCloudinaryUpload(CHIPS_CLOUDINARY_FOLDER, up.public_id, up.url).catch(() => {});
+        const nextCloud = { ...chipCloudRef.current, [chipKey]: up.url };
+        chipCloudRef.current = nextCloud;
+        setCustomChipCloudUrls(nextCloud);
+        await AsyncStorage.setItem(CUSTOM_CHIP_CLOUD_KEY, JSON.stringify(nextCloud)).catch(() => {});
+        await setCloudinaryMeta(CUSTOM_CHIP_IMAGES_KEY, nextCloud).catch(() => {});
+        setChipSyncStatus('☁️ Cloudinary permanent save ✓');
+        setTimeout(() => setChipSyncStatus(prev => (prev.includes('✓') ? '' : prev)), 2600);
+        return;
+      }
+    } catch {
+      setChipSyncStatus('⚠️ Local saved (online வந்ததும் auto-sync ஆகும்)');
+      setTimeout(() => setChipSyncStatus(prev => (prev.includes('Local') ? '' : prev)), 3200);
+    }
+  }, []);
+
   const handleOpenChipEditor = useCallback((chipKey: string, chipLabel: string) => {
     setEditingChip({ key: chipKey, label: chipLabel });
   }, []);
@@ -604,6 +726,15 @@ export default function CreateCharacterWizardScreen() {
     delete next[target.key];
     await persistChipImages(next);
     await deleteLocalChipFile(prevUri);
+    // Also remove from permanent Cloudinary meta so reset stays after reinstall
+    const nextCloud = { ...chipCloudRef.current };
+    if (nextCloud[target.key]) {
+      delete nextCloud[target.key];
+      chipCloudRef.current = nextCloud;
+      setCustomChipCloudUrls(nextCloud);
+      await AsyncStorage.setItem(CUSTOM_CHIP_CLOUD_KEY, JSON.stringify(nextCloud)).catch(() => {});
+      setCloudinaryMeta(CUSTOM_CHIP_IMAGES_KEY, nextCloud).catch(() => {});
+    }
   }, [editingChip, customChipImages, persistChipImages]);
 
   const handleBringToLife = useCallback(async () => {
@@ -946,6 +1077,11 @@ export default function CreateCharacterWizardScreen() {
                 </TouchableOpacity>
               )}
             </View>
+            {!!chipSyncStatus && step <= 4 && (
+              <View style={styles.cloudSyncBadge}>
+                <Text style={styles.cloudSyncText}>{chipSyncStatus}</Text>
+              </View>
+            )}
           </View>
 
           {/* Scrollable Step Body */}
@@ -1964,8 +2100,10 @@ export default function CreateCharacterWizardScreen() {
             setSourceFaceUri(savedUri);
             setSourceFaceRemoteUrl(null);
           } else if (cropSession) {
-            const next = { ...customChipImages, [cropSession.key]: savedUri };
+            const savedKey = cropSession.key;
+            const next = { ...customChipImages, [savedKey]: savedUri };
             await persistChipImages(next);
+            backupChipImageToCloudinary(savedKey, savedUri);
           }
           setCropSession(null);
         }}
@@ -2354,6 +2492,21 @@ const styles = StyleSheet.create({
   slotToggleTextActive: {
     color: '#FFFFFF',
     fontWeight: '800',
+  },
+  cloudSyncBadge: {
+    marginTop: 7,
+    alignSelf: 'flex-start',
+    backgroundColor: 'rgba(52, 211, 153, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(52, 211, 153, 0.45)',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+  },
+  cloudSyncText: {
+    color: '#A7F3D0',
+    fontSize: 11,
+    fontWeight: '700',
   },
   headingRow: {
     flexDirection: 'row',

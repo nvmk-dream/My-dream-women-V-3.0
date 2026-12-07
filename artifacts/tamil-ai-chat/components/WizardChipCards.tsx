@@ -314,7 +314,7 @@ export function ChipImageActionModal({
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.modalTitle}>{chipLabel} — Chip Image</Text>
-              <Text style={styles.modalSub}>Auto 3:4 portrait crop • Saved on device</Text>
+              <Text style={styles.modalSub}>Auto 3:4 crop • Saved to Cloudinary permanently</Text>
             </View>
             <TouchableOpacity onPress={onClose} style={styles.modalCloseBtn}>
               <Ionicons name="close" size={20} color="#9CA3AF" />
@@ -331,7 +331,7 @@ export function ChipImageActionModal({
               <View style={{ flex: 1 }}>
                 <Text style={styles.actionPreviewTitle}>Custom image set ✓</Text>
                 <Text style={styles.actionPreviewHint}>
-                  உங்கள் phone-லேயே 3:4 size-ல் save செய்யப்பட்டுள்ளது.
+                  3:4 size-ல் Cloudinary (my-girls/chips-image) backup-உடன் save ஆகும் — reinstall செய்தாலும் இருக்கும்.
                 </Text>
               </View>
             </View>
