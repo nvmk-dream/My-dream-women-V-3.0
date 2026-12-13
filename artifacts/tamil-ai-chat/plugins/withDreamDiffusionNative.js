@@ -253,7 +253,7 @@ function withDreamDiffusionNative(config) {
 
     const pkgMarker = "// Dream Diffusion packaging and resource config";
     if (!contents.includes(pkgMarker)) {
-      contents += `\n${pkgMarker}\nandroid {\n    buildFeatures {\n        compose true\n    }\n    androidResources {\n        noCompress += ["so", "bin", "mnn"]\n    }\n    packaging {\n        jniLibs {\n            useLegacyPackaging = true\n            pickFirsts += "**/libc++_shared.so"\n        }\n    }\n}\n`;
+      contents += `\n${pkgMarker}\nandroid {\n    buildFeatures {\n        compose true\n    }\n    packaging {\n        jniLibs {\n            useLegacyPackaging = true\n            pickFirsts += "**/libc++_shared.so"\n        }\n    }\n}\n`;
     }
 
     config.modResults.contents = contents;
