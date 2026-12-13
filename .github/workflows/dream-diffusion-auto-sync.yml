@@ -1,0 +1,51 @@
+name: Auto-Sync Dream Diffusion Updates
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  check-dream-diffusion-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check if a newer Dream Diffusion release needs MDW APK rebuild
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          LOC_URL="$(curl -sI "https://github.com/nvmk-dream/dream-diffusion-image-generator/releases/latest" \
+            | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r\n')"
+          DD_TAG="${LOC_URL##*/}"
+          if [ -z "$DD_TAG" ]; then
+            DD_TAG=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/nvmk-dream/dream-diffusion-image-generator/releases/latest" \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))' 2>/dev/null || true)
+          fi
+          if [ -z "$DD_TAG" ]; then
+            echo "Could not resolve latest Dream Diffusion release tag; skipping."
+            exit 0
+          fi
+          echo "Latest Dream Diffusion release: $DD_TAG"
+
+          MDW_NOTES=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/releases/latest" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin).get("body",""))' || echo "")
+          if echo "$MDW_NOTES" | grep -Fq "Synced Dream Diffusion: $DD_TAG"; then
+            echo "MDW latest release already includes $DD_TAG. Nothing to do."
+            exit 0
+          fi
+
+          ACTIVE_RUNS=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/build-apk.yml/runs?per_page=3" \
+            | python3 -c 'import json,sys; runs=json.load(sys.stdin).get("workflow_runs",[]); print(sum(1 for r in runs if r.get("status") in ("queued","in_progress")))')
+          if [ "${ACTIVE_RUNS:-0}" -gt 0 ]; then
+            echo "A build-apk.yml run is already active ($ACTIVE_RUNS). Skipping duplicate dispatch."
+            exit 0
+          fi
+
+          echo "New Dream Diffusion release detected ($DD_TAG)! Dispatching build-apk.yml..."
+          gh workflow run build-apk.yml -R "${{ github.repository }}" --ref main -f deploy_render=false

@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   repository_dispatch:
-    types: [inpaint-updated, facefusion-updated, cloud-dream-updated]
+    types: [inpaint-updated, facefusion-updated, cloud-dream-updated, dream-diffusion-updated]
   workflow_dispatch:
     inputs:
       deploy_render:
@@ -142,6 +142,13 @@ jobs:
           chmod +x artifacts/tamil-ai-chat/scripts/sync-cloud-dream-native.sh
           bash artifacts/tamil-ai-chat/scripts/sync-cloud-dream-native.sh
 
+      - name: Sync Dream Diffusion native plugin from dream-diffusion-image-generator
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          chmod +x artifacts/tamil-ai-chat/scripts/sync-dream-diffusion-native.sh
+          bash artifacts/tamil-ai-chat/scripts/sync-dream-diffusion-native.sh
+
       - name: Sync FaceFusion native plugin from facefusion-mobile (preserving MDW features)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -227,6 +234,21 @@ jobs:
           test -f "$MAIN_DIR/res/values/cloud_dream_themes.xml"
           grep -q "com.nvmkdream.clouddreamstudio.MainActivity" "$MANIFEST"
           echo "Cloud Dream Studio native bridge, resources, and activity verified!"
+
+      - name: Verify Dream Diffusion native integration
+        run: |
+          MAIN_DIR="artifacts/tamil-ai-chat/android/app/src/main"
+          MANIFEST="$MAIN_DIR/AndroidManifest.xml"
+          test -s "$MAIN_DIR/jniLibs/arm64-v8a/libstable_diffusion_core.so"
+          test -s "$MAIN_DIR/assets/qnnlibs/libQnnHtp.so"
+          test -f "$MAIN_DIR/java/com/dreamdiffusion/app/MainActivity.kt"
+          test -f "$MAIN_DIR/java/com/smk1/tamilaichat/DreamDiffusionModule.kt"
+          test -f "$MAIN_DIR/res/values/dream_diffusion_themes.xml"
+          test -f "$MAIN_DIR/res/xml/dd_file_paths.xml"
+          grep -q "com.dreamdiffusion.app.MainActivity" "$MANIFEST"
+          grep -q "com.dreamdiffusion.app.data.DownloadForegroundService" "$MANIFEST"
+          grep -q "com.dreamdiffusion.app.data.DreamDiffusionFileProvider" "$MANIFEST"
+          echo "Dream Diffusion native engine, QNN libs, bridge, and activity verified!"
 
       - name: Inject custom icons via ImageMagick
         run: |
@@ -374,7 +396,7 @@ jobs:
           sleep 2
           gh release create "$TAG" "$APK_NAME" \
             --title "My Dream Women — Build ${{ github.run_number }}" \
-            --notes "$(printf '%s\n\nSynced Inpaint: %s\nSynced FaceFusion: %s\nSynced Cloud Dream Studio: %s\n' "$(git log -1 --pretty='format:%B' HEAD)" "${INPAINT_RELEASE_TAG:-unknown}" "${FACEFUSION_RELEASE_TAG:-unknown}" "${CLOUD_DREAM_RELEASE_TAG:-unknown}")" \
+            --notes "$(printf '%s\n\nSynced Inpaint: %s\nSynced FaceFusion: %s\nSynced Cloud Dream Studio: %s\nSynced Dream Diffusion: %s\n' "$(git log -1 --pretty='format:%B' HEAD)" "${INPAINT_RELEASE_TAG:-unknown}" "${FACEFUSION_RELEASE_TAG:-unknown}" "${CLOUD_DREAM_RELEASE_TAG:-unknown}" "${DREAM_DIFFUSION_RELEASE_TAG:-unknown}")" \
             --latest \
             --repo ${{ github.repository }}
           echo "https://github.com/${{ github.repository }}/releases/download/$TAG/$APK_NAME"

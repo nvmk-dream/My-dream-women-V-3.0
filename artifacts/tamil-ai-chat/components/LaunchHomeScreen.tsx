@@ -148,6 +148,25 @@ export default function LaunchHomeScreen() {
     }
   };
 
+  const openDreamDiffusionStudio = async () => {
+    if (Platform.OS !== 'android') {
+      router.push('/prompt-image');
+      return;
+    }
+    const studio = (NativeModules as {
+      DreamDiffusionStudio?: { openDreamDiffusion?: () => Promise<boolean> };
+    }).DreamDiffusionStudio;
+    if (!studio?.openDreamDiffusion) {
+      Alert.alert('Dream Diffusion', 'Dream Diffusion native module is not available in this build.');
+      return;
+    }
+    try {
+      await studio.openDreamDiffusion();
+    } catch (err: any) {
+      Alert.alert('Dream Diffusion', err?.message || 'Could not launch Dream Diffusion.');
+    }
+  };
+
   const openCloudDreamStudio = async () => {
     if (Platform.OS !== 'android') {
       Alert.alert('Android Only', 'Cloud Dream Studio runs natively on Android.');
@@ -446,6 +465,10 @@ export default function LaunchHomeScreen() {
               disabled={!feature.route}
               style={[styles.featureCard, { width: tileWidth, height: cardHeight }]}
               onPress={feature.route ? () => {
+                if (feature.route === '/prompt-image' && Platform.OS === 'android') {
+                  void openDreamDiffusionStudio();
+                  return;
+                }
                 if (feature.route === '/face-swap' && Platform.OS === 'android') {
                   const studio = (NativeModules as { FaceFusionStudio?: { openFaceFusion?: () => Promise<boolean> } }).FaceFusionStudio;
                   if (studio?.openFaceFusion) {

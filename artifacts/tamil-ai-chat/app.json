@@ -95,7 +95,8 @@
       "./plugins/withInstalledApk",
       "./plugins/withFaceFusionNative",
       "./plugins/withInpaintNative",
-      "./plugins/withCloudDreamNative"
+      "./plugins/withCloudDreamNative",
+      "./plugins/withDreamDiffusionNative"
     ],
     "experiments": {
       "typedRoutes": true

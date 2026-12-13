@@ -209,6 +209,41 @@ export default function CharacterPromptBridgeModal({
   };
 
 
+  const launchDreamDiffusion = async () => {
+    if (Platform.OS !== 'android') {
+      onClose();
+      router.push('/prompt-image' as any);
+      return;
+    }
+    const studio = (NativeModules as {
+      DreamDiffusionStudio?: {
+        openDreamDiffusion?: () => Promise<boolean>;
+        openDreamDiffusionWithOptions?: (opts: Record<string, string>) => Promise<boolean>;
+      };
+    }).DreamDiffusionStudio;
+    if (!studio?.openDreamDiffusionWithOptions && !studio?.openDreamDiffusion) {
+      Alert.alert('Dream Diffusion', 'Native module இந்த build-ல் இல்லை.');
+      return;
+    }
+    try {
+      if (finalPrompt.trim()) Clipboard.setString(finalPrompt.trim());
+      const opts: Record<string, string> = {
+        characterName,
+        prompt: finalPrompt.trim(),
+      };
+      const refUrl = sampleImageUri || activeSourceUrl || mainAvatarUri;
+      if (refUrl) opts.sourceUrl = refUrl;
+      onClose();
+      if (studio.openDreamDiffusionWithOptions) {
+        await studio.openDreamDiffusionWithOptions(opts);
+      } else {
+        await studio.openDreamDiffusion?.();
+      }
+    } catch (err: any) {
+      Alert.alert('Dream Diffusion', err?.message || 'Open பண்ண முடியல.');
+    }
+  };
+
   const launchFaceSwap = async () => {
     if (Platform.OS !== 'android') {
       onClose();
@@ -418,6 +453,14 @@ export default function CharacterPromptBridgeModal({
                 </TouchableOpacity>
 
 
+                <TouchableOpacity style={[s.launchBtn, s.launchInpaint]} onPress={launchDreamDiffusion}>
+                  <Ionicons name="sparkles-outline" size={20} color="#FFF" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={s.launchTitle}>Dream Diffusion (Offline + Cloud HD)</Text>
+                    <Text style={s.launchSub}>Prompt auto-fill + Img2Img reference & Cloudinary save</Text>
+                  </View>
+                  <Ionicons name="arrow-forward" size={18} color="#BAE6FD" />
+                </TouchableOpacity>
                 <TouchableOpacity style={[s.launchBtn, s.launchSwap]} onPress={launchFaceSwap}>
                   <Ionicons name="swap-horizontal-outline" size={20} color="#FFF" />
                   <View style={{ flex: 1 }}>

@@ -60,3 +60,9 @@ artifacts/tamil-ai-chat/plugins/inpaint-native/jniLibs/
 # Cloud Dream Studio synced native sources and resources (fetched during CI)
 artifacts/tamil-ai-chat/plugins/cloud-dream-native/java/
 artifacts/tamil-ai-chat/plugins/cloud-dream-native/res/
+
+# Dream Diffusion synced native sources, resources, assets, and engine libraries (fetched during CI)
+artifacts/tamil-ai-chat/plugins/dream-diffusion-native/java/
+artifacts/tamil-ai-chat/plugins/dream-diffusion-native/res/
+artifacts/tamil-ai-chat/plugins/dream-diffusion-native/assets/
+artifacts/tamil-ai-chat/plugins/dream-diffusion-native/jniLibs/
