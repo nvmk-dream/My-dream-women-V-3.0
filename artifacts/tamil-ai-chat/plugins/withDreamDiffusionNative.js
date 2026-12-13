@@ -38,11 +38,23 @@ function injectHostRImportRecursive(dirPath) {
       injectHostRImportRecursive(full);
     } else if (entry.name.endsWith(".kt")) {
       let content = fs.readFileSync(full, "utf8");
-      if (content.includes("R.") && !content.includes("import com.smk1.tamilaichat.R")) {
+      let changed = false;
+      if (content.includes("com.dreamdiffusion.app.R")) {
+        content = content.replace(/com\.dreamdiffusion\.app\.R\b/g, "com.smk1.tamilaichat.R");
+        changed = true;
+      }
+      if (content.includes("com.dreamdiffusion.app.BuildConfig")) {
+        content = content.replace(/com\.dreamdiffusion\.app\.BuildConfig\b/g, "com.smk1.tamilaichat.BuildConfig");
+        changed = true;
+      }
+      if (/\bR\.(drawable|string|color|xml|style|mipmap|raw)\b/.test(content) && !content.includes("import com.smk1.tamilaichat.R")) {
         content = content.replace(
           /^(package\s+com\.dreamdiffusion\.app[^\n]*\n)/m,
           "$1import com.smk1.tamilaichat.R\n",
         );
+        changed = true;
+      }
+      if (changed) {
         fs.writeFileSync(full, content, "utf8");
       }
     }
