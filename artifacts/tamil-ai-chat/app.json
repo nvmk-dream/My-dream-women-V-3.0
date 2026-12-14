@@ -96,7 +96,8 @@
       "./plugins/withFaceFusionNative",
       "./plugins/withInpaintNative",
       "./plugins/withCloudDreamNative",
-      "./plugins/withDreamDiffusionNative"
+      "./plugins/withDreamDiffusionNative",
+      "./plugins/withLlamaOldArchFix"
     ],
     "experiments": {
       "typedRoutes": true
