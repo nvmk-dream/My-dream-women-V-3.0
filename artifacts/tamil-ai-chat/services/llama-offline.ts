@@ -85,6 +85,11 @@ export function cancelDownload(): void {
 export async function loadModel(): Promise<void> {
   if (modelLoaded && llamaContext) return;
 
+  try {
+    const { unloadVisionModel } = await import('./offline-vision');
+    await unloadVisionModel();
+  } catch {}
+
   const path = getModelPath();
   try {
     const { initLlama } = await import('cui-llama.rn');

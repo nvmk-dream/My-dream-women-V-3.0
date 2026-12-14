@@ -363,10 +363,10 @@ jobs:
           set -o pipefail
           chmod +x gradlew
           df -h
-          if ! ./gradlew assembleDebug -PbundleInDebug=true --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log; then
+          if ! ./gradlew assembleDebug -PbundleInDebug=true -PrnllamaVariants=rnllama,rnllama_v8_2_dotprod,rnllama_v8_2_dotprod_i8mm --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log; then
             echo "First Gradle attempt failed — waiting 15s and retrying once..."
             sleep 15
-            ./gradlew assembleDebug -PbundleInDebug=true --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log
+            ./gradlew assembleDebug -PbundleInDebug=true -PrnllamaVariants=rnllama,rnllama_v8_2_dotprod,rnllama_v8_2_dotprod_i8mm --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log
           fi
           find . -name "*.apk" | grep -v node_modules | while read f; do
             echo "$(stat -c%s "$f") bytes — $f"

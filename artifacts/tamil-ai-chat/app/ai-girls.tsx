@@ -33,6 +33,14 @@ import {
 import { uploadToCloudinary, imageToPrompt, isVisionRefusalText, createCloudinaryFolder, getCloudinaryMeta, getPhotoStyles, setCloudinaryMeta, flushPendingTracks, flushPendingMeta, wasCloudRestoreChecked, markCloudRestoreChecked, type PhotoStyleRecord } from '../services/api';
 import { requestPhotoVideoPermissionsAsync } from '../services/media-permissions';
 import CloudAvatarPickerModal from '../components/CloudAvatarPickerModal';
+import OfflineVisionScriptModal from '../components/OfflineVisionScriptModal';
+import {
+  analyzeImageOffline,
+  getSelectedVisionModelId,
+  getVisionModelStatus,
+  unloadVisionModel,
+  type OfflineVisionModelId,
+} from '../services/offline-vision';
 import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 
@@ -152,6 +160,11 @@ export default function AIGirlsScreen() {
   const [scriptImageUri, setScriptImageUri] = useState<string | null>(null);
   const [scriptCopied, setScriptCopied] = useState(false);
   const [scriptModelUsed, setScriptModelUsed] = useState('');
+  const [showScriptModeModal, setShowScriptModeModal] = useState(false);
+  const [showOfflineScriptModal, setShowOfflineScriptModal] = useState(false);
+  const [scriptRunMode, setScriptRunMode] = useState<'online' | 'offline'>('online');
+  const [offlineVisionReady, setOfflineVisionReady] = useState(false);
+  const [offlineVisionName, setOfflineVisionName] = useState('MiniCPM-V 4.7 – 1B');
   const [showScriptSourceSheet, setShowScriptSourceSheet] = useState(false);
   const [showScriptCloudPicker, setShowScriptCloudPicker] = useState(false);
 
@@ -767,8 +780,29 @@ AsyncStorage-ல் save ஆச்சு!`
     if (launch === 'image-to-script') router.back();
   };
 
-  const cancelScriptSourceSheet = () => {
-    setShowScriptSourceSheet(false);
+  const refreshOfflineVisionBadge = useCallback(async () => {
+    try {
+      const sel = await getSelectedVisionModelId();
+      const st = await getVisionModelStatus(sel);
+      setOfflineVisionReady(st.downloaded);
+      setOfflineVisionName(
+        sel === 'qwen3-vl-2b-abliterated'
+          ? 'Qwen3-VL 2B Abliterated'
+          : sel === 'custom'
+            ? st.customInfo?.modelName || 'Custom GGUF'
+            : 'MiniCPM-V 4.7 – 1B',
+      );
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      unloadVisionModel().catch(() => {});
+    };
+  }, []);
+
+  const cancelScriptModeModal = () => {
+    setShowScriptModeModal(false);
     if (scriptImageUri) {
       setShowScriptModal(true);
     } else if (launch === 'image-to-script') {
@@ -776,10 +810,50 @@ AsyncStorage-ல் save ஆச்சு!`
     }
   };
 
-  // ── Photo to Script (Gallery OR Cloudinary Folder → Gemini / HF) ──
+  const cancelScriptSourceSheet = () => {
+    setShowScriptSourceSheet(false);
+    if (scriptImageUri) {
+      setShowScriptModal(true);
+    } else {
+      setShowScriptModeModal(true);
+    }
+  };
+
+  // ── Photo to Script: 2-Card Mode Chooser (Online vs Offline) ──
   const handlePhotoToScript = () => {
     setShowScriptModal(false);
-    setShowScriptSourceSheet(true);
+    setShowScriptSourceSheet(false);
+    setShowOfflineScriptModal(false);
+    void refreshOfflineVisionBadge();
+    setShowScriptModeModal(true);
+  };
+
+  const runOfflineScriptFromImage = async (
+    uri: string,
+    modelId: OfflineVisionModelId,
+  ) => {
+    setShowOfflineScriptModal(false);
+    setScriptRunMode('offline');
+    setScriptImageUri(uri);
+    setScriptText('⚙️ Offline Vision model தயாராகிறது...');
+    setScriptModelUsed('');
+    setScriptCopied(false);
+    setShowScriptModal(true);
+    setScriptLoading(true);
+    try {
+      const res = await analyzeImageOffline(
+        uri,
+        modelId,
+        (statusMsg) => setScriptText(statusMsg),
+        (partial) => setScriptText(partial),
+      );
+      setScriptText(res.text);
+      setScriptModelUsed(`Offline · ${res.modelLabel}`);
+    } catch (e: any) {
+      setScriptText(e?.message || 'Offline analysis failed. மீண்டும் try பண்ணுங்க.');
+    } finally {
+      setScriptLoading(false);
+    }
   };
 
   const pickGalleryForScript = async () => {
@@ -810,6 +884,7 @@ AsyncStorage-ல் save ஆச்சு!`
   };
 
   const runScriptFromPickedImage = async (uri: string, initialBase64?: string) => {
+    setScriptRunMode('online');
     setScriptImageUri(uri);
     setScriptText('');
     setScriptModelUsed('');
@@ -1419,13 +1494,29 @@ Then write these prompts:
           {/* Content */}
           <ScrollView style={s.scriptScroll} contentContainerStyle={{ padding:16, paddingBottom:40 }}>
             {scriptLoading ? (
-              <View style={s.scriptLoading}>
-                <ActivityIndicator size="large" color="#7C3AED" />
-                <Text style={s.scriptLoadTxt}>{scriptText || '📸 Image analyze பண்றேன்...'}</Text>
-                <View style={s.scriptModelRow}>
-                  <Text style={s.scriptModelStep}>All 13 Gemini keys auto-retry</Text>
+              scriptRunMode === 'offline' && scriptText && scriptText.includes('##') ? (
+                <View style={{ gap: 12 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                    <ActivityIndicator size="small" color="#10B981" />
+                    <Text style={{ color: '#6EE7B7', fontSize: 13, fontWeight: '700' }}>
+                      Offline MiniCPM-V streaming...
+                    </Text>
+                  </View>
+                  <Text style={s.scriptBody} selectable>{scriptText}</Text>
                 </View>
-              </View>
+              ) : (
+                <View style={s.scriptLoading}>
+                  <ActivityIndicator size="large" color={scriptRunMode === 'offline' ? '#10B981' : '#7C3AED'} />
+                  <Text style={s.scriptLoadTxt}>{scriptText || '📸 Image analyze பண்றேன்...'}</Text>
+                  <View style={s.scriptModelRow}>
+                    <Text style={s.scriptModelStep}>
+                      {scriptRunMode === 'offline'
+                        ? 'On-device llama.cpp (mtmd) · Offline Inference'
+                        : 'All 13 Gemini keys + Uncensored Vision auto-retry'}
+                    </Text>
+                  </View>
+                </View>
+              )
             ) : (
               <Text style={s.scriptBody} selectable>{scriptText}</Text>
             )}
@@ -1433,8 +1524,24 @@ Then write these prompts:
 
           {/* Footer buttons — always visible */}
           <View style={s.scriptFooter}>
-            <TouchableOpacity style={s.scriptNewBtn} onPress={handlePhotoToScript}>
+            <TouchableOpacity
+              style={s.scriptNewBtn}
+              onPress={() => {
+                setShowScriptModal(false);
+                if (scriptRunMode === 'offline') {
+                  setShowOfflineScriptModal(true);
+                } else {
+                  setShowScriptSourceSheet(true);
+                }
+              }}
+            >
               <Text style={s.scriptNewTxt}>🖼️ New Photo</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[s.scriptNewBtn, { flex: 0, paddingHorizontal: 14, backgroundColor: '#1E1B4B' }]}
+              onPress={handlePhotoToScript}
+            >
+              <Text style={[s.scriptNewTxt, { color: '#C4B5FD' }]}>⇄ Mode</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[s.scriptCopyFooterBtn, scriptCopied && { backgroundColor:'#15803d' }]}
@@ -1454,6 +1561,87 @@ Then write these prompts:
 
         </SafeAreaView>
       </Modal>
+
+      {/* ── Photo to Script Mode Chooser (2 Cards: Online vs Offline) ── */}
+      <Modal
+        visible={showScriptModeModal}
+        transparent
+        animationType="fade"
+        onRequestClose={cancelScriptModeModal}
+      >
+        <View style={s.overlay}>
+          <View style={s.scriptSourceCard}>
+            <Text style={s.scriptSourceTitle}>📸 Image to Script</Text>
+            <Text style={s.scriptSourceSub}>Online அல்லது Offline mode தேர்வு செய்யுங்க</Text>
+
+            {/* Card 1: Online Vision (Existing Flow Untouched) */}
+            <TouchableOpacity
+              style={[s.scriptSourceOption, { borderColor: '#C4B5FD', backgroundColor: '#FAF5FF' }]}
+              activeOpacity={0.85}
+              onPress={() => {
+                setShowScriptModeModal(false);
+                setScriptRunMode('online');
+                setShowScriptSourceSheet(true);
+              }}
+            >
+              <Text style={s.scriptSourceIcon}>🌐</Text>
+              <View style={{ flex: 1 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Text style={[s.scriptSourceOptTitle, { color: '#5B21B6' }]}>Online Vision</Text>
+                  <View style={[s.modePill, { backgroundColor: '#EDE9FE' }]}>
+                    <Text style={[s.modePillTxt, { color: '#6D28D9' }]}>Cloud AI</Text>
+                  </View>
+                </View>
+                <Text style={s.scriptSourceOptSub}>Phone Gallery / Cloudinary · Uncensored AI Chain</Text>
+              </View>
+              <Text style={[s.folderArrow, { color: '#7C3AED' }]}>›</Text>
+            </TouchableOpacity>
+
+            {/* Card 2: Offline Vision (New llama.cpp MiniCPM-V 4.7 – 1B) */}
+            <TouchableOpacity
+              style={[s.scriptSourceOption, { borderColor: '#A7F3D0', backgroundColor: '#ECFDF5' }]}
+              activeOpacity={0.85}
+              onPress={() => {
+                setShowScriptModeModal(false);
+                setScriptRunMode('offline');
+                setShowOfflineScriptModal(true);
+              }}
+            >
+              <Text style={s.scriptSourceIcon}>📱</Text>
+              <View style={{ flex: 1 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <Text style={[s.scriptSourceOptTitle, { color: '#065F46' }]}>Offline Vision</Text>
+                  <View style={[s.modePill, { backgroundColor: offlineVisionReady ? '#D1FAE5' : '#FEF3C7' }]}>
+                    <Text style={[s.modePillTxt, { color: offlineVisionReady ? '#047857' : '#B45309' }]}>
+                      {offlineVisionReady ? '✅ Ready' : '⬇️ ~1.7 GB'}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={s.scriptSourceOptSub}>
+                  {offlineVisionName} · llama.cpp (No Internet)
+                </Text>
+              </View>
+              <Text style={[s.folderArrow, { color: '#059669' }]}>›</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={s.scriptSourceCancelBtn} onPress={cancelScriptModeModal}>
+              <Text style={s.scriptSourceCancelTxt}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      <OfflineVisionScriptModal
+        visible={showOfflineScriptModal}
+        onClose={() => {
+          setShowOfflineScriptModal(false);
+          void refreshOfflineVisionBadge();
+          setShowScriptModeModal(true);
+        }}
+        onPickImage={(uri, modelId) => {
+          void runOfflineScriptFromImage(uri, modelId);
+        }}
+      />
 
       {/* ── Photo to Script Source Chooser (Gallery vs Cloudinary Folders) ── */}
       <Modal
@@ -2054,7 +2242,27 @@ const s = StyleSheet.create({
   scriptLoading: { alignItems: 'center', paddingTop: 40, gap: 12 },
   scriptLoadTxt: { color: '#c4b5fd', fontSize: 15, fontWeight: '600', marginTop: 8 },
   scriptBody: { color: '#e5e7eb', fontSize: 14, lineHeight: 22 },
-  scriptFooter: { padding: 14, borderTopWidth: 1, borderTopColor: '#1f2937' },
+  scriptModelBadge: {
+    marginTop: 4, backgroundColor: '#1E1B4B', paddingHorizontal: 8, paddingVertical: 2,
+    borderRadius: 8, borderWidth: 1, borderColor: '#4C1D95',
+  },
+  scriptModelBadgeTxt: { color: '#C4B5FD', fontSize: 11, fontWeight: '700' },
+  scriptModelRow: { marginTop: 6, alignItems: 'center' },
+  scriptModelStep: { color: '#9CA3AF', fontSize: 12, fontWeight: '600', textAlign: 'center' },
+  scriptFooter: {
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    padding: 14, borderTopWidth: 1, borderTopColor: '#1f2937',
+  },
+  scriptNewBtn: {
+    flex: 1, backgroundColor: '#1F2937', borderRadius: 12, borderWidth: 1, borderColor: '#374151',
+    paddingVertical: 12, alignItems: 'center', justifyContent: 'center',
+  },
+  scriptNewTxt: { color: '#E5E7EB', fontSize: 13, fontWeight: '700' },
+  scriptCopyFooterBtn: {
+    flex: 1, backgroundColor: '#6D28D9', borderRadius: 12,
+    paddingVertical: 12, alignItems: 'center', justifyContent: 'center',
+  },
+  scriptCopyFooterTxt: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
   scriptRetryBtn: {
     backgroundColor: '#1f2937', borderRadius: 12, borderWidth: 1, borderColor: '#374151',
     paddingVertical: 12, alignItems: 'center',
@@ -2073,6 +2281,8 @@ const s = StyleSheet.create({
   },
   scriptSourceIcon: { fontSize: 24 },
   scriptSourceOptTitle: { fontSize: 15, fontWeight: '800', color: '#111827' },
+  modePill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 8 },
+  modePillTxt: { fontSize: 10, fontWeight: '800' },
   scriptSourceOptSub: { fontSize: 12, color: '#6B7280', marginTop: 2, fontWeight: '600' },
   scriptSourceCancelBtn: {
     marginTop: 4, paddingVertical: 12, borderRadius: 14, alignItems: 'center',
