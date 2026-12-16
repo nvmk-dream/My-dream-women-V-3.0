@@ -15,7 +15,7 @@ import * as ImageManipulator from 'expo-image-manipulator';
 import * as Clipboard from 'expo-clipboard';
 import { ALL_PERSONAS, BASE_PROMPT, Persona } from '../constants/personas';
 import { RichEditor } from 'react-native-pell-rich-editor';
-import { uploadToCloudinary, trackCloudinaryUpload, getCloudinaryMeta, setCloudinaryMeta, analyzeAvatarProfile } from '../services/api';
+import { uploadToCloudinary, trackCloudinaryUpload, getCloudinaryMeta, setCloudinaryMeta, analyzeAvatarProfile, generateAndSaveCharacterChip } from '../services/api';
 import { requestPhotoVideoPermissionsAsync } from '../services/media-permissions';
 import { projectTwoTheme as theme } from '../constants/project-two-theme';
 import CloudAvatarPickerModal, { type SavedCloudAvatarResult } from '../components/CloudAvatarPickerModal';
@@ -175,6 +175,7 @@ export default function EditCharacterScreen() {
   const [bodyDesc, setBodyDesc] = useState('');
   const [attireDesc, setAttireDesc] = useState('');
   const [avatarPhotoUri, setAvatarPhotoUri] = useState<string | undefined>(undefined);
+  const initialAvatarPhotoRef = useRef<string | undefined>(undefined);
   const [normalAvatarUri, setNormalAvatarUri] = useState<string | undefined>(undefined);
   const [presanaAvatarUri, setPresanaAvatarUri] = useState<string | undefined>(undefined);
   const [showModeCloud, setShowModeCloud] = useState<'normal' | 'presana' | null>(null);
@@ -294,6 +295,9 @@ export default function EditCharacterScreen() {
         setBodyDesc(data.bodyDesc ?? base.bodyDesc ?? '');
         setAttireDesc(data.attireDesc ?? base.attireDesc ?? '');
         setAvatarPhotoUri(data.avatarPhotoUri);
+        if (initialAvatarPhotoRef.current === undefined && data.avatarPhotoUri) {
+          initialAvatarPhotoRef.current = data.avatarPhotoUri;
+        }
         setNormalAvatarUri(data.normalAvatarUri);
         setPresanaAvatarUri(data.presanaAvatarUri);
         setRelationship(data.relationship ?? base.relationship ?? '');
@@ -460,6 +464,18 @@ export default function EditCharacterScreen() {
         ['ai_girls_header_theme', headerTheme],
       ]);
       setCloudinaryMeta(`persona_edit_${persona.id}`, data).catch(() => {}); // cloud backup
+      const avatarChanged =
+        !!avatarPhotoUri &&
+        avatarPhotoUri.startsWith('http') &&
+        avatarPhotoUri !== initialAvatarPhotoRef.current;
+      if (avatarChanged) {
+        generateAndSaveCharacterChip({
+          characterId: persona.id,
+          characterName: name.trim() || persona.name,
+          imageUrl: avatarPhotoUri,
+          fallbackFaceDesc: faceDesc,
+        }).catch(() => {});
+      }
       Alert.alert('Saved', `${name} character update ஆச்சு!`);
       router.back();
     } catch {

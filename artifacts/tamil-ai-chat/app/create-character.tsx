@@ -69,6 +69,7 @@ import {
 import WizardChipCropModal, { deleteLocalChipFile } from '../components/WizardChipCropModal';
 import {
   createCloudinaryFolder,
+  generateAndSaveCharacterChip,
   generateImage,
   getCloudinaryMeta,
   generateImageHuggingFace,
@@ -851,6 +852,14 @@ export default function CreateCharacterWizardScreen() {
 
         await AsyncStorage.setItem(`persona_edit_${targetId}`, JSON.stringify(mergedEdit));
         setCloudinaryMeta(`persona_edit_${targetId}`, mergedEdit).catch(() => {});
+        if (nextMain && nextMain.startsWith('http')) {
+          generateAndSaveCharacterChip({
+            characterId: targetId,
+            characterName: mergedEdit.name || finalName,
+            imageUrl: nextMain,
+            fallbackFaceDesc: desc.faceDesc,
+          }).catch(() => {});
+        }
 
         // Also update custom_personas_v1 if this is a custom character
         try {
@@ -945,6 +954,14 @@ export default function CreateCharacterWizardScreen() {
       };
       await AsyncStorage.setItem(`persona_edit_${id}`, JSON.stringify(editData));
       setCloudinaryMeta(`persona_edit_${id}`, editData).catch(() => {});
+      if (finalAvatarUrl?.startsWith('http') || desc.faceDesc) {
+        generateAndSaveCharacterChip({
+          characterId: id,
+          characterName: finalName,
+          imageUrl: finalAvatarUrl?.startsWith('http') ? finalAvatarUrl : undefined,
+          fallbackFaceDesc: desc.faceDesc,
+        }).catch(() => {});
+      }
 
       await writeSlotReflectionCaches({
         main: mainUri || undefined,

@@ -1485,6 +1485,39 @@ export async function analyzeAvatarProfile(base64: string, mimeType: string = 'i
 }
 
 // ── Create Cloudinary folder via server Admin API ──────────────────────────
+
+export async function generateAndSaveCharacterChip(opts: {
+  characterId: string;
+  characterName: string;
+  imageUrl?: string;
+  base64?: string;
+  mimeType?: string;
+  fallbackFaceDesc?: string;
+}): Promise<boolean> {
+  try {
+    if (!opts.characterId || !opts.characterName?.trim()) return false;
+    if (!opts.imageUrl?.startsWith('http') && !opts.base64 && !opts.fallbackFaceDesc?.trim()) {
+      return false;
+    }
+    const base = REPLIT_API || DEFAULT_BACKEND_URL;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45000);
+    try {
+      const res = await fetch(`${base}/api/avatar-profile/character-chip`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(opts),
+        signal: controller.signal,
+      });
+      return res.ok;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
+}
+
 export async function createCloudinaryFolder(folderPath: string): Promise<boolean> {
   try {
     if (!folderPath || folderPath.endsWith('/')) {

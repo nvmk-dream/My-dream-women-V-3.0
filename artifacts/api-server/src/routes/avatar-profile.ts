@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { GoogleGenAI } from "@google/genai";
+import { configureCloudinary } from "../lib/cloudinary-config";
 
 const router = Router();
 
@@ -100,7 +101,7 @@ const OPENROUTER_VISION_MODELS = [
   "openrouter/free",
 ];
 
-async function generateWithGemini(base64: string, mimeType: string): Promise<string> {
+async function generateWithGemini(base64: string, mimeType: string, promptText: string = AVATAR_PROFILE_PROMPT): Promise<string> {
   const keys = getGeminiKeys();
   if (keys.length === 0) throw new Error("NO_GEMINI_KEYS_CONFIGURED");
   let lastErr: unknown;
@@ -110,7 +111,7 @@ async function generateWithGemini(base64: string, mimeType: string): Promise<str
       const ai = new GoogleGenAI({ apiKey });
       const resp = await ai.models.generateContent({
         model: "gemini-3.5-flash",
-        contents: [{ role: "user", parts: [{ inlineData: { data: base64, mimeType } }, { text: AVATAR_PROFILE_PROMPT }] }],
+        contents: [{ role: "user", parts: [{ inlineData: { data: base64, mimeType } }, { text: promptText }] }],
         config: { safetySettings: LAX_SAFETY as any },
       });
       const text = (resp.text || "").trim();
@@ -129,7 +130,7 @@ async function generateWithGemini(base64: string, mimeType: string): Promise<str
   throw lastErr ?? new Error("ALL_GEMINI_KEYS_FAILED");
 }
 
-async function generateWithOpenRouter(base64: string, mimeType: string): Promise<string> {
+async function generateWithOpenRouter(base64: string, mimeType: string, promptText: string = AVATAR_PROFILE_PROMPT): Promise<string> {
   const key = getOpenRouterKey();
   if (!key) throw new Error("NO_OPENROUTER_KEY_CONFIGURED");
 
@@ -146,7 +147,7 @@ async function generateWithOpenRouter(base64: string, mimeType: string): Promise
             role: "user",
             content: [
               { type: "image_url", image_url: { url: `data:${mimeType};base64,${base64}` } },
-              { type: "text", text: AVATAR_PROFILE_PROMPT },
+              { type: "text", text: promptText },
             ],
           }],
         }),
@@ -269,6 +270,161 @@ router.post("/avatar-profile/analyze", async (req, res: any) => {
   } catch (err: any) {
     req.log?.error({ err }, "avatar-profile analyze failed");
     return res.status(500).json({ error: err?.message || "avatar-profile analyze failed" });
+  }
+});
+
+
+const CHARACTER_CHIP_PROMPT = `Analyze this person's face closely and write ONE concise comma-separated English Stable Diffusion identity prompt (25 to 38 words) describing ONLY permanent anatomical facial identity:
+- Estimated age, ethnicity/gender, exact skin tone
+- Overall face shape and facial fullness/chubbiness (e.g. chubby round face, lean oval face, V-line heart face)
+- Forehead width/height
+- Eye shape, eye color, under-eye features, eyebrow thickness/arch
+- Nose bridge and tip/nostril shape
+- Cheeks/cheekbones fullness, natural lip fullness
+- Jawline shape, chin shape, ear size/placement
+- Unique natural marks if clearly visible (beauty mark/mole, freckles, dimples, nasolabial lines)
+
+STRICTLY EXCLUDE all of the following (never mention them even if visible):
+- NO hair, hairstyle, hair color, braids, bangs
+- NO facial expressions or reactions (no smile, frown, gaze, expression)
+- NO bindi, pottu, sindoor, tilak
+- NO jewelry, earrings, nose pin, necklace, glasses
+- NO makeup, lipstick, eyeliner
+- NO clothes, background, lighting, camera, or quality tags
+
+Output ONLY the single comma-separated English prompt text, nothing else.`;
+
+function cleanCharacterChipPrompt(raw: string): string {
+  return raw
+    .replace(/^["'`]+|["'`]+$/g, "")
+    .replace(/\r?\n+/g, ", ")
+    .replace(/\s{2,}/g, " ")
+    .replace(/,\s*,+/g, ", ")
+    .trim();
+}
+
+async function fetchImageBase64ForChip(imageUrl: string): Promise<{ base64: string; mimeType: string }> {
+  const optimizedUrl = imageUrl.includes("/image/upload/")
+    ? imageUrl.replace("/image/upload/", "/image/upload/w_512,h_512,c_limit,q_90/")
+    : imageUrl;
+  const resp = await fetch(optimizedUrl, { signal: AbortSignal.timeout(25000) });
+  if (!resp.ok) throw new Error(`Image fetch HTTP ${resp.status}`);
+  const buf = await resp.arrayBuffer();
+  return {
+    base64: Buffer.from(buf).toString("base64"),
+    mimeType: resp.headers.get("content-type")?.split(";")[0] || "image/jpeg",
+  };
+}
+
+async function upsertDreamSavedPromptChip(chipId: string, chipName: string, positivePrompt: string) {
+  const cl = configureCloudinary("Cloudinary");
+  const cloudName = cl.config().cloud_name;
+  let existing: any[] = [];
+  try {
+    await cl.api.resource("my-girls/meta/dream_saved_prompts", { resource_type: "raw" });
+    const r = await fetch(
+      `https://res.cloudinary.com/${cloudName}/raw/upload/my-girls/meta/dream_saved_prompts?_t=${Date.now()}`,
+      { signal: AbortSignal.timeout(15000) },
+    );
+    if (r.ok) {
+      const parsed = await r.json();
+      if (Array.isArray(parsed)) existing = parsed;
+    }
+  } catch {}
+
+  const entry = {
+    id: chipId,
+    name: chipName.trim().slice(0, 36),
+    positive: positivePrompt.trim(),
+    negative: "",
+    updatedAt: Date.now(),
+  };
+
+  const idx = existing.findIndex(
+    (item: any) =>
+      item &&
+      (item.id === chipId ||
+        String(item.name || "").trim().toLowerCase() === entry.name.toLowerCase()),
+  );
+  if (idx >= 0) {
+    existing[idx] = entry;
+  } else {
+    existing.push(entry);
+  }
+
+  const b64 = Buffer.from(JSON.stringify(existing)).toString("base64");
+  await cl.uploader.upload(`data:application/json;base64,${b64}`, {
+    public_id: "my-girls/meta/dream_saved_prompts",
+    resource_type: "raw",
+    overwrite: true,
+    invalidate: true,
+  } as any);
+  return entry;
+}
+
+// ── POST /api/avatar-profile/character-chip ───────────────────────────────────
+router.post("/avatar-profile/character-chip", async (req, res: any) => {
+  try {
+    const {
+      characterId,
+      characterName,
+      imageUrl,
+      base64,
+      mimeType,
+      fallbackFaceDesc,
+    } = req.body as {
+      characterId?: string;
+      characterName?: string;
+      imageUrl?: string;
+      base64?: string;
+      mimeType?: string;
+      fallbackFaceDesc?: string;
+    };
+
+    const cleanName = (characterName || "").trim();
+    const cleanId = (characterId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
+    if (!cleanName || !cleanId) {
+      return res.status(400).json({ error: "characterId and characterName are required" });
+    }
+
+    let imgB64 = base64?.trim() || "";
+    let imgMime = mimeType || "image/jpeg";
+    if (!imgB64 && imageUrl?.startsWith("http")) {
+      const fetched = await fetchImageBase64ForChip(imageUrl);
+      imgB64 = fetched.base64;
+      imgMime = fetched.mimeType;
+    }
+
+    let promptText = "";
+    let provider = "fallback";
+    if (imgB64) {
+      try {
+        const raw = await generateWithGemini(imgB64, imgMime, CHARACTER_CHIP_PROMPT);
+        promptText = cleanCharacterChipPrompt(raw);
+        provider = "gemini-3.5-flash";
+      } catch {
+        try {
+          const raw = await generateWithOpenRouter(imgB64, imgMime, CHARACTER_CHIP_PROMPT);
+          promptText = cleanCharacterChipPrompt(raw);
+          provider = "openrouter";
+        } catch {}
+      }
+    }
+
+    if (!promptText && fallbackFaceDesc?.trim()) {
+      promptText = cleanCharacterChipPrompt(fallbackFaceDesc);
+    }
+
+    if (!promptText) {
+      return res.status(422).json({ error: "Could not derive facial prompt from image" });
+    }
+
+    const chipId = `char_${cleanId}`;
+    const saved = await upsertDreamSavedPromptChip(chipId, cleanName, promptText);
+    return res.json({ ok: true, chip: saved, provider });
+  } catch (err: any) {
+    req.log?.error({ err }, "character-chip save failed");
+    return res.status(500).json({ error: err?.message || "character-chip save failed" });
   }
 });
 
