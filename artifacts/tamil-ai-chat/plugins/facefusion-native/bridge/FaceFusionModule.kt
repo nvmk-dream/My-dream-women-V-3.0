@@ -34,7 +34,9 @@ class FaceFusionModule(private val reactContext: ReactApplicationContext) :
     }
     activity.runOnUiThread {
       try {
-        val intent = Intent(activity, com.facefusion.mobile.MainActivity::class.java)
+        val intent = Intent(activity, com.facefusion.mobile.MainActivity::class.java).apply {
+          addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
         var charLabel = ""
         options?.let { map ->
           val prefs = activity.getSharedPreferences("character_prompt_bridge", Context.MODE_PRIVATE).edit()

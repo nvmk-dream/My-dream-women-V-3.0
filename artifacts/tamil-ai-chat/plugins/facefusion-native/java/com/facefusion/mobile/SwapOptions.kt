@@ -17,7 +17,7 @@ import android.content.Context
  */
 data class SwapOptions(
     /** `hyperswap` 1a (256, ships), `hyperswap_1b` / `hyperswap_1c` (256, same I/O, separate weights). */
-    val swapper: String = "hyperswap",
+    val swapper: String = SWAPPER_ONNX,
 
     /**
      * `--face-swapper-weight`, 0.0-1.0 step 0.05.
@@ -199,6 +199,7 @@ data class SwapOptions(
      * after the fact.
      */
     val outputFps: Int = 0,
+    val unassignedKeepOriginal: Boolean = true,
 ) {
     val pixelBoostLabel get() = "${256 * pixelBoost}x${256 * pixelBoost}"
 
@@ -242,6 +243,7 @@ data class SwapOptions(
             .putBoolean(K_SWAP, swapEnabled)
             .putBoolean(K_ANIMATE, faceAnimate)
             .putString(K_EDITOR, editor.joinToString(","))
+            .putBoolean(K_UNASSIGNED_KEEP, unassignedKeepOriginal)
             .apply()
     }
 
@@ -269,6 +271,8 @@ data class SwapOptions(
         private const val K_SWAP = "face_swap"
         private const val K_ANIMATE = "face_animate"
         private const val K_EDITOR = "face_editor"
+        private const val K_UNASSIGNED_KEEP = "unassigned_keep_original"
+        private const val K_DEFAULT_ONNX_V2 = "default_onnx_migrated_v2"
 
         /**
          * face_editor's sliders, in the order the native side reads them
@@ -314,9 +318,16 @@ data class SwapOptions(
                     ?.map { it.trim().toFloat().coerceIn(-1f, 1f) }
                     ?.takeIf { it.size == EDITOR_SLIDERS.size }
             }.getOrNull() ?: d.editor
+            val migratedDefaultOnnx = p.getBoolean(K_DEFAULT_ONNX_V2, false)
+            val loadedSwapper = if (!migratedDefaultOnnx) {
+                p.edit().putBoolean(K_DEFAULT_ONNX_V2, true).putString(K_SWAPPER, SWAPPER_ONNX).apply()
+                SWAPPER_ONNX
+            } else {
+                (p.getString(K_SWAPPER, d.swapper) ?: d.swapper)
+                    .let { if (it == "inswapper") "hyperswap" else it }
+            }
             return SwapOptions(
-                swapper = (p.getString(K_SWAPPER, d.swapper) ?: d.swapper)
-                    .let { if (it == "inswapper") "hyperswap" else it },
+                swapper = loadedSwapper,
                 weight = p.getFloat(K_WEIGHT, d.weight),
                 maskBlur = p.getFloat(K_BLUR, d.maskBlur),
                 maskPadding = padding,
@@ -335,6 +346,7 @@ data class SwapOptions(
                 swapEnabled = p.getBoolean(K_SWAP, d.swapEnabled),
                 faceAnimate = p.getBoolean(K_ANIMATE, d.faceAnimate),
                 editor = editor,
+                unassignedKeepOriginal = p.getBoolean(K_UNASSIGNED_KEEP, d.unassignedKeepOriginal),
             )
         }
     }

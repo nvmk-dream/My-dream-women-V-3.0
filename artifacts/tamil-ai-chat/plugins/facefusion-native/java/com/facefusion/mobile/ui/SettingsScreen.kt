@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,6 +24,11 @@ import androidx.compose.ui.unit.sp
 import com.facefusion.mobile.ApiService
 import com.facefusion.mobile.ModelDownload
 import com.facefusion.mobile.onnx.OnnxSlot
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import com.facefusion.mobile.onnx.OnnxModelDownloader
 import com.facefusion.mobile.onnx.OnnxSlotInfo
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -197,6 +203,9 @@ fun SettingsScreen(
     onUploadModelFolder: () -> Unit = {},
     onUploadOnnxSlot: (OnnxSlot) -> Unit = {},
     onDeleteOnnxSlot: (OnnxSlot) -> Unit = {},
+    onDownloadOnnxAll: () -> Unit = {},
+    onDownloadOnnxSlot: (OnnxSlot) -> Unit = {},
+    onCancelOnnxDownload: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var confirming by remember { mutableStateOf<ModelRow?>(null) }
@@ -403,22 +412,107 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(6.dp))
 
-        // Mobile Upload (.onnx + local .bin/.ncnn) alongside Auto Download
-        Caption("Upload Models from Mobile (.onnx & Local)")
+        // ONNX Auto Download & Mobile Upload (.onnx + local .bin/.ncnn)
+        val reqBadgeColor = Color(0xFFE11D48)
+        val addBadgeColor = Color(0xFF2563EB)
+        val readyBadgeColor = Color(0xFF16A34A)
+        val dlBusy = OnnxModelDownloader.running
+        val busyAny = onnxImporting || dlBusy || ModelDownload.running
+        val coreMissingSlots = remember(onnxSlots) {
+            onnxSlots.filter { info ->
+                !info.valid && (info.slot == OnnxSlot.DETECTOR ||
+                    info.slot == OnnxSlot.RECOGNIZER ||
+                    info.slot == OnnxSlot.HYPERSWAP)
+            }
+        }
+        val coreMissingMb = remember(coreMissingSlots) {
+            coreMissingSlots.sumOf { OnnxModelDownloader.specFor(it.slot).sizeMb }
+        }
+
+        Caption("ONNX Models — Auto Download & Mobile Upload")
         Card(Modifier.fillMaxWidth()) {
             Column(
                 Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    "Auto Download works above, and you can also upload .onnx models (det_10g, w600k_r50, inswapper_128, hyperswap, gfpgan) or offline .bin/.ncnn files directly from your phone.",
+                    "Auto download best-quality ONNX models directly, or upload .onnx / offline .bin files from your phone.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (onnxImporting) {
+
+                // Color legend for Required vs Additional
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(Modifier.size(9.dp).clip(CircleShape).background(reqBadgeColor))
+                        Text(
+                            "Required (Core Swap)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = reqBadgeColor,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(Modifier.size(9.dp).clip(CircleShape).background(addBadgeColor))
+                        Text(
+                            "Additional (Optional)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = addBadgeColor,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+
+                if (dlBusy) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "${OnnxModelDownloader.currentLabel} (${OnnxModelDownloader.fileIndex}/${OnnxModelDownloader.fileCount})",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        LinearProgressIndicator(
+                            progress = { OnnxModelDownloader.progress },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "${OnnxModelDownloader.doneBytes / 1048576} / ${OnnxModelDownloader.totalBytes / 1048576} MB",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            TextButton(onClick = onCancelOnnxDownload) {
+                                Text("Cancel", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                } else if (onnxImporting) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
-                if (!onnxStatusMessage.isNullOrBlank()) {
+
+                val errMsg = OnnxModelDownloader.error
+                if (!errMsg.isNullOrBlank()) {
+                    Text(
+                        errMsg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Medium,
+                    )
+                } else if (!onnxStatusMessage.isNullOrBlank()) {
                     Text(
                         onnxStatusMessage,
                         style = MaterialTheme.typography.bodySmall,
@@ -426,13 +520,31 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Medium,
                     )
                 }
+
+                Button(
+                    onClick = onDownloadOnnxAll,
+                    enabled = !busyAny && coreMissingSlots.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text(
+                        text = if (coreMissingSlots.isEmpty()) {
+                            "Core ONNX Models Ready ✓"
+                        } else {
+                            "Auto Download Core ONNX (~${coreMissingMb} MB)"
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Button(
+                    OutlinedButton(
                         onClick = onUploadModelFile,
-                        enabled = !onnxImporting,
+                        enabled = !busyAny,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp),
                     ) {
@@ -440,7 +552,7 @@ fun SettingsScreen(
                     }
                     OutlinedButton(
                         onClick = onUploadModelFolder,
-                        enabled = !onnxImporting,
+                        enabled = !busyAny,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp),
                     ) {
@@ -454,23 +566,92 @@ fun SettingsScreen(
                 Column(Modifier.padding(vertical = 4.dp)) {
                     onnxSlots.forEachIndexed { idx, info ->
                         if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        val isRequiredTier = info.slot.uiRequiredColor
+                        val tierColor = if (isRequiredTier) reqBadgeColor else addBadgeColor
+                        val spec = OnnxModelDownloader.specFor(info.slot)
+                        val fetchingThis = dlBusy && OnnxModelDownloader.currentSlot == info.slot
+                        val queuedThis = dlBusy && info.slot in OnnxModelDownloader.activeSlots
+
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .height(IntrinsicSize.Min)
+                                .background(tierColor.copy(alpha = 0.04f))
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.Top,
                         ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    info.slot.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                            Box(
+                                Modifier
+                                    .width(4.dp)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(if (info.valid) readyBadgeColor else tierColor)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(
+                                Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                // Top Header Row: Title on left, non-wrapping badges on right
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = info.slot.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = tierColor.copy(alpha = 0.14f),
+                                        ) {
+                                            Text(
+                                                text = if (isRequiredTier) "REQUIRED" else "ADDITIONAL",
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = tierColor,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                        if (info.valid) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = readyBadgeColor.copy(alpha = 0.15f),
+                                            ) {
+                                                Text(
+                                                    text = "READY",
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = readyBadgeColor,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Subtitle & tensor info across full width
                                 if (info.valid && info.actualFileName != null) {
                                     Text(
-                                        "${info.actualFileName}   ${mb(info.bytes)}",
+                                        "${info.actualFileName}  •  ${mb(info.bytes)}",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.primary,
+                                        color = readyBadgeColor,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     if (info.inputSummary.isNotBlank()) {
                                         Text(
@@ -479,33 +660,100 @@ fun SettingsScreen(
                                             fontSize = 11.sp,
                                             fontFamily = FontFamily.Monospace,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 } else {
                                     Text(
-                                        info.slot.hint,
+                                        spec.bestQualityNote,
                                         style = MaterialTheme.typography.bodySmall,
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                            }
-                            if (info.valid) {
-                                TextButton(
-                                    onClick = { onDeleteOnnxSlot(info.slot) },
-                                    enabled = !onnxImporting,
-                                ) {
-                                    Text(
-                                        stringResource(R.string.set_delete),
-                                        color = MaterialTheme.colorScheme.error,
+
+                                if (fetchingThis) {
+                                    LinearProgressIndicator(
+                                        progress = { OnnxModelDownloader.progress },
+                                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                                     )
                                 }
-                            }
-                            TextButton(
-                                onClick = { onUploadOnnxSlot(info.slot) },
-                                enabled = !onnxImporting,
-                            ) {
-                                Text(if (info.valid) "Replace" else "Upload")
+
+                                // Bottom Action Row: clean horizontal buttons that never squeeze header
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (info.valid) {
+                                        TextButton(
+                                            onClick = { onDeleteOnnxSlot(info.slot) },
+                                            enabled = !busyAny,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.set_delete),
+                                                color = MaterialTheme.colorScheme.error,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onUploadOnnxSlot(info.slot) },
+                                            enabled = !busyAny,
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            modifier = Modifier.heightIn(min = 34.dp),
+                                        ) {
+                                            Text(
+                                                text = "Replace",
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = { onUploadOnnxSlot(info.slot) },
+                                            enabled = !busyAny,
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            modifier = Modifier.heightIn(min = 34.dp),
+                                        ) {
+                                            Text(
+                                                text = "Upload",
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                        Button(
+                                            onClick = { onDownloadOnnxSlot(info.slot) },
+                                            enabled = !busyAny,
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = tierColor,
+                                                contentColor = Color.White,
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                                            modifier = Modifier.heightIn(min = 34.dp),
+                                        ) {
+                                            Text(
+                                                text = when {
+                                                    fetchingThis -> "Downloading..."
+                                                    queuedThis -> "Queued"
+                                                    else -> "Download (${spec.sizeMb} MB)"
+                                                },
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

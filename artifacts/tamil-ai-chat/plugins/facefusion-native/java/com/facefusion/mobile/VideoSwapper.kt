@@ -99,6 +99,7 @@ class VideoSwapper(
      */
     private val voiceTrimStartUs: Long = 0L,
     private val voiceTrimEndUs: Long = Long.MAX_VALUE,
+    private val frameProcessor: ((bgr: ByteArray, w: Int, h: Int) -> Int)? = null,
 ) {
 
     private var encTrack = -1
@@ -500,9 +501,10 @@ class VideoSwapper(
                                       ?: error("resize to ${outW}x$outH failed")
                         // `swapped` is the OUTPUT frame index: it counts frames written,
                         // so it already accounts for the ones decimation dropped.
-                        val faces = NativePipe.processFrameAt(bgr, outW, outH,
-                                                              if (syncing) swapped else -1)
-                        if (faces < 0) error("native: ${NativePipe.lastError()}")
+                        val faces = frameProcessor?.invoke(bgr, outW, outH)
+                            ?: NativePipe.processFrameAt(bgr, outW, outH,
+                                                         if (syncing) swapped else -1)
+                        if (faces < 0) error(if (frameProcessor != null) "onnx frame swap failed" else "native: ${NativePipe.lastError()}")
                         onFrame(bgr, outW, outH)
                         feedEncoder(encoder, cropBgr(bgr, outW, outH, encW, encH),
                                     encW, encH, pts - trimStartUs)
@@ -603,7 +605,7 @@ class VideoSwapper(
             onLog("%.1f fps  (%.1f ms/frame, %d frames in %.1fs)"
                 .format(swapped * 1000.0 / elapsedMs, elapsedMs.toDouble() / swapped,
                         swapped, elapsedMs / 1000.0))
-        NativePipe.stageMillis().takeIf { it.isNotEmpty() }?.let(onLog)
+        if (frameProcessor == null) NativePipe.stageMillis().takeIf { it.isNotEmpty() }?.let(onLog)
         outputPath
     }
 

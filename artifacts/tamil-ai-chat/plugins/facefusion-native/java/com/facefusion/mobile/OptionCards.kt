@@ -147,7 +147,7 @@ fun swapperOptions(hyperswap1bAvailable: Boolean,
         add("hyperswap" to swapperShort("hyperswap"))
         if (hyperswap1bAvailable) add("hyperswap_1b" to swapperShort("hyperswap_1b"))
         if (hyperswap1cAvailable) add("hyperswap_1c" to swapperShort("hyperswap_1c"))
-        if (onnxAvailable) add(SwapOptions.SWAPPER_ONNX to swapperShort(SwapOptions.SWAPPER_ONNX))
+        add(SwapOptions.SWAPPER_ONNX to swapperShort(SwapOptions.SWAPPER_ONNX))
     }
 
 /** The swapper picker shared by the Swap card and the Live screen. */

@@ -6,8 +6,10 @@ import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.PointF
+import android.graphics.RectF
+import com.facefusion.mobile.NativePipe
 import com.facefusion.mobile.SwapOptions
-import java.io.File
 import java.nio.FloatBuffer
 import kotlin.math.abs
 
@@ -19,22 +21,113 @@ data class OnnxSwapResult(
     val error: String? = null,
 )
 
+data class OnnxDetectedTarget(
+    val box: RectF,
+    val score: Float,
+    val landmarks5: List<PointF>,
+    val normEmbedding: FloatArray?,
+)
+
+data class OnnxAssignSpec(
+    val targetEmbedding: FloatArray,
+    val sourceIndex: Int, // < 0 means Keep Original
+)
+
+class OnnxPreparedContext(
+    val ortEnv: OrtEnvironment,
+    val detSession: OrtSession?,
+    val recSession: OrtSession,
+    val swapSession: OrtSession,
+    val enhSession: OrtSession?,
+    val targetInputName: String,
+    val sourceInputName: String,
+    val cropSize: Int,
+    val isInswapper: Boolean,
+    val emap: FloatArray?,
+    val modelLabel: String,
+    val sourceNormEmbeddings: List<FloatArray?>,
+)
+
 object OnnxSwapEngine {
     private const val ARCFACE_SIZE = 112
     private const val EMBEDDING_DIM = 512
 
-    fun swapStill(
+    fun faceDistance(a: FloatArray, b: FloatArray): Float {
+        if (a.size != EMBEDDING_DIM || b.size != EMBEDDING_DIM) return 1f
+        var dot = 0.0
+        for (i in 0 until EMBEDDING_DIM) {
+            dot += a[i].toDouble() * b[i].toDouble()
+        }
+        return ((1.0 - dot) * 0.5).toFloat()
+    }
+
+    fun detectTargets(
+        ctx: Context,
+        bitmap: Bitmap,
+        confThreshold: Float,
+        extractEmbeddings: Boolean,
+    ): List<OnnxDetectedTarget> {
+        val ortEnv = OnnxModelManager.ortEnv
+        val detFile = OnnxModelManager.fileFor(ctx, OnnxSlot.DETECTOR)
+        val detSession = detFile?.let { OnnxModelManager.getOrCreateSession(it) }
+        val faces = OnnxDetectors.detectFaces(ortEnv, detSession, bitmap, confThreshold)
+            .sortedBy { it.box.left }
+        if (faces.isEmpty()) return emptyList()
+
+        val recSession = if (extractEmbeddings) {
+            OnnxModelManager.fileFor(ctx, OnnxSlot.RECOGNIZER)?.let {
+                OnnxModelManager.getOrCreateSession(it)
+            }
+        } else null
+
+        return faces.map { f ->
+            val emb = if (recSession != null) {
+                runCatching {
+                    OnnxFaceMath.l2Normalize(extractEmbedding(ortEnv, recSession, bitmap, f))
+                }.getOrNull()
+            } else null
+            OnnxDetectedTarget(
+                box = f.box,
+                score = f.score,
+                landmarks5 = f.landmarks5,
+                normEmbedding = emb,
+            )
+        }
+    }
+
+    fun detectFaceBoxesOnly(
+        ctx: Context,
+        bitmap: Bitmap,
+        confThreshold: Float,
+    ): FloatArray? {
+        val ortEnv = OnnxModelManager.ortEnv
+        val detFile = OnnxModelManager.fileFor(ctx, OnnxSlot.DETECTOR)
+        val detSession = detFile?.let { OnnxModelManager.getOrCreateSession(it) }
+        val faces = OnnxDetectors.detectFaces(ortEnv, detSession, bitmap, confThreshold)
+            .sortedBy { it.box.left }
+        if (faces.isEmpty()) return null
+        val out = FloatArray(faces.size * 5)
+        for (i in faces.indices) {
+            val f = faces[i]
+            val o = i * 5
+            out[o] = f.box.left
+            out[o + 1] = f.box.top
+            out[o + 2] = f.box.right
+            out[o + 3] = f.box.bottom
+            out[o + 4] = f.score
+        }
+        return out
+    }
+
+    fun prepareContext(
         ctx: Context,
         sourceBitmaps: List<Bitmap>,
-        activeSourceIndex: Int,
-        targetBitmap: Bitmap,
         opts: SwapOptions,
-    ): OnnxSwapResult {
-        val t0 = System.currentTimeMillis()
+    ): Pair<OnnxPreparedContext?, String?> {
         val recFile = OnnxModelManager.fileFor(ctx, OnnxSlot.RECOGNIZER)
-            ?: return OnnxSwapResult(error = "Upload w600k_r50.onnx (Recognizer) in Settings -> Models")
+            ?: return null to "Upload w600k_r50.onnx (Recognizer) in Settings -> Models"
         val swapFile = OnnxModelManager.activeSwapperFile(ctx)
-            ?: return OnnxSwapResult(error = "Upload inswapper_128.onnx or hyperswap_*.onnx in Settings -> Models")
+            ?: return null to "Upload inswapper_128.onnx or hyperswap_*.onnx in Settings -> Models"
 
         val detFile = OnnxModelManager.fileFor(ctx, OnnxSlot.DETECTOR)
         val enhFile = if (opts.faceEnhance) OnnxModelManager.fileFor(ctx, OnnxSlot.ENHANCER) else null
@@ -42,47 +135,136 @@ object OnnxSwapEngine {
         val ortEnv = OnnxModelManager.ortEnv
         val detSession = detFile?.let { OnnxModelManager.getOrCreateSession(it) }
         val recSession = OnnxModelManager.getOrCreateSession(recFile)
-            ?: return OnnxSwapResult(error = "Failed to load ${recFile.name}")
+            ?: return null to "Failed to load ${recFile.name}"
         val swapSession = OnnxModelManager.getOrCreateSession(swapFile)
-            ?: return OnnxSwapResult(error = "Failed to load ${swapFile.name}")
+            ?: return null to "Failed to load ${swapFile.name}"
         val enhSession = enhFile?.let { OnnxModelManager.getOrCreateSession(it) }
+        OnnxModelManager.markSignatureReady(ctx, opts.faceEnhance)
 
-        val srcBitmap = sourceBitmaps.getOrNull(activeSourceIndex) ?: sourceBitmaps.firstOrNull()
-            ?: return OnnxSwapResult(error = "No source face selected")
-
-        val srcFaces = OnnxDetectors.detectFaces(ortEnv, detSession, srcBitmap, opts.detectorScore)
-        val srcFace = srcFaces.maxByOrNull { it.box.width() * it.box.height() }
-            ?: return OnnxSwapResult(error = "No face found in source photo")
-
-        val tgtFacesRaw = OnnxDetectors.detectFaces(ortEnv, detSession, targetBitmap, opts.detectorScore)
-        if (tgtFacesRaw.isEmpty()) {
-            return OnnxSwapResult(faces = 0, elapsedMs = System.currentTimeMillis() - t0)
-        }
-        val tgtFaces = if (opts.largestOnly) {
-            listOf(tgtFacesRaw.maxBy { it.box.width() * it.box.height() })
-        } else {
-            tgtFacesRaw
-        }
-
-        // Determine swapper input layout dynamically
         val (targetInputName, sourceInputName, cropSize) = inspectSwapperInputs(swapSession)
-            ?: return OnnxSwapResult(error = "${swapFile.name} is not a recognized swapper ONNX graph")
+            ?: return null to "${swapFile.name} is not a recognized swapper ONNX graph"
 
         val isInswapper = cropSize == 128 || swapFile.name.lowercase().contains("inswapper")
         val emap = if (isInswapper) OnnxModelManager.extractEmap512(ctx, swapFile) else null
 
-        // Extract source 512-D ArcFace identity vector
-        val srcRawEmb = extractEmbedding(ortEnv, recSession, srcBitmap, srcFace)
-        val srcNormEmb = OnnxFaceMath.l2Normalize(srcRawEmb)
+        val srcEmbeddings = sourceBitmaps.map { srcBmp ->
+            val srcFaces = OnnxDetectors.detectFaces(ortEnv, detSession, srcBmp, opts.detectorScore)
+            val srcFace = srcFaces.maxByOrNull { it.box.width() * it.box.height() } ?: return@map null
+            OnnxFaceMath.l2Normalize(extractEmbedding(ortEnv, recSession, srcBmp, srcFace))
+        }
+
+        return OnnxPreparedContext(
+            ortEnv = ortEnv,
+            detSession = detSession,
+            recSession = recSession,
+            swapSession = swapSession,
+            enhSession = enhSession,
+            targetInputName = targetInputName,
+            sourceInputName = sourceInputName,
+            cropSize = cropSize,
+            isInswapper = isInswapper,
+            emap = emap,
+            modelLabel = swapFile.nameWithoutExtension,
+            sourceNormEmbeddings = srcEmbeddings,
+        ) to null
+    }
+
+    fun swapStill(
+        ctx: Context,
+        sourceBitmaps: List<Bitmap>,
+        activeSourceIndex: Int,
+        targetBitmap: Bitmap,
+        opts: SwapOptions,
+        assignMode: Boolean = false,
+        assignments: List<OnnxAssignSpec> = emptyList(),
+        unassignedKeepOriginal: Boolean = opts.unassignedKeepOriginal,
+    ): OnnxSwapResult {
+        val t0 = System.currentTimeMillis()
+        val (prep, err) = prepareContext(ctx, sourceBitmaps, opts)
+        if (prep == null) return OnnxSwapResult(error = err ?: "ONNX init failed")
+        if (!assignMode && prep.sourceNormEmbeddings.getOrNull(activeSourceIndex) == null &&
+            prep.sourceNormEmbeddings.firstOrNull() == null) {
+            return OnnxSwapResult(error = "No face found in source photo")
+        }
+        return swapBitmapWithContext(
+            prep = prep,
+            targetBitmap = targetBitmap,
+            activeSourceIndex = activeSourceIndex,
+            assignMode = assignMode,
+            assignments = assignments,
+            unassignedKeepOriginal = unassignedKeepOriginal,
+            opts = opts,
+            startedAtMs = t0,
+        )
+    }
+
+    fun swapBitmapWithContext(
+        prep: OnnxPreparedContext,
+        targetBitmap: Bitmap,
+        activeSourceIndex: Int,
+        assignMode: Boolean,
+        assignments: List<OnnxAssignSpec>,
+        unassignedKeepOriginal: Boolean,
+        opts: SwapOptions,
+        startedAtMs: Long = System.currentTimeMillis(),
+    ): OnnxSwapResult {
+        val tgtFacesRaw = OnnxDetectors.detectFaces(
+            prep.ortEnv, prep.detSession, targetBitmap, opts.detectorScore
+        ).sortedBy { it.box.left }
+
+        if (tgtFacesRaw.isEmpty()) {
+            return OnnxSwapResult(faces = 0, elapsedMs = System.currentTimeMillis() - startedAtMs)
+        }
+        val tgtFaces = if (!assignMode && opts.largestOnly) {
+            listOf(tgtFacesRaw.maxBy { it.box.width() * it.box.height() })
+        } else {
+            tgtFacesRaw
+        }
 
         val outW = targetBitmap.width
         val outH = targetBitmap.height
         val composite = IntArray(outW * outH)
         targetBitmap.getPixels(composite, 0, outW, 0, 0, outW, outH)
 
+        var swappedCount = 0
         for (tgtFace in tgtFaces) {
-            val blendedEmb = if (abs(opts.weight - 0.5f) > 0.02f) {
-                val tgtNorm = OnnxFaceMath.l2Normalize(extractEmbedding(ortEnv, recSession, targetBitmap, tgtFace))
+            val needTgtEmb = assignMode || abs(opts.weight - 0.5f) > 0.02f
+            val tgtNorm = if (needTgtEmb) {
+                OnnxFaceMath.l2Normalize(
+                    extractEmbedding(prep.ortEnv, prep.recSession, targetBitmap, tgtFace)
+                )
+            } else null
+
+            val chosenSlot: Int = if (assignMode) {
+                if (tgtNorm == null) {
+                    if (unassignedKeepOriginal) continue else activeSourceIndex
+                } else {
+                    var bestD = opts.referenceDistance
+                    var bestSpec: OnnxAssignSpec? = null
+                    for (spec in assignments) {
+                        val d = faceDistance(tgtNorm, spec.targetEmbedding)
+                        if (d < bestD) {
+                            bestD = d
+                            bestSpec = spec
+                        }
+                    }
+                    when {
+                        bestSpec == null -> if (unassignedKeepOriginal) -1 else activeSourceIndex
+                        bestSpec.sourceIndex < 0 -> -1
+                        else -> bestSpec.sourceIndex
+                    }
+                }
+            } else {
+                activeSourceIndex
+            }
+
+            if (chosenSlot < 0) continue
+
+            val srcNormEmb = prep.sourceNormEmbeddings.getOrNull(chosenSlot)
+                ?: (if (!assignMode) prep.sourceNormEmbeddings.firstOrNull() else null)
+                ?: continue
+
+            val blendedEmb = if (abs(opts.weight - 0.5f) > 0.02f && tgtNorm != null) {
                 val alpha = (opts.weight * 2f).coerceIn(0f, 1.5f)
                 OnnxFaceMath.l2Normalize(FloatArray(EMBEDDING_DIM) { i ->
                     srcNormEmb[i] * alpha + tgtNorm[i] * (1f - alpha)
@@ -91,12 +273,12 @@ object OnnxSwapEngine {
                 srcNormEmb
             }
 
-            val finalLatent = if (emap != null && emap.size == EMBEDDING_DIM * EMBEDDING_DIM) {
+            val finalLatent = if (prep.emap != null && prep.emap.size == EMBEDDING_DIM * EMBEDDING_DIM) {
                 val proj = FloatArray(EMBEDDING_DIM)
                 for (col in 0 until EMBEDDING_DIM) {
                     var s = 0f
                     for (row in 0 until EMBEDDING_DIM) {
-                        s += blendedEmb[row] * emap[row * EMBEDDING_DIM + col]
+                        s += blendedEmb[row] * prep.emap[row * EMBEDDING_DIM + col]
                     }
                     proj[col] = s
                 }
@@ -105,23 +287,23 @@ object OnnxSwapEngine {
                 blendedEmb
             }
 
-            val forwardM = OnnxFaceMath.estimateNorm(tgtFace.landmarks5, cropSize)
-            val alignedTarget = OnnxFaceMath.warpAffineCrop(targetBitmap, forwardM, cropSize)
+            val forwardM = OnnxFaceMath.estimateNorm(tgtFace.landmarks5, prep.cropSize)
+            val alignedTarget = OnnxFaceMath.warpAffineCrop(targetBitmap, forwardM, prep.cropSize)
 
             val swappedCrop = runSwapInference(
-                ortEnv = ortEnv,
-                session = swapSession,
-                targetInputName = targetInputName,
-                sourceInputName = sourceInputName,
+                ortEnv = prep.ortEnv,
+                session = prep.swapSession,
+                targetInputName = prep.targetInputName,
+                sourceInputName = prep.sourceInputName,
                 alignedTarget = alignedTarget,
-                cropSize = cropSize,
-                isHyperSwapStyle = !isInswapper,
+                cropSize = prep.cropSize,
+                isHyperSwapStyle = !prep.isInswapper,
                 sourceLatent = finalLatent,
             )
             alignedTarget.recycle()
 
-            val finalCrop = if (enhSession != null && opts.enhanceBlend > 0.01f) {
-                val enhanced = runEnhancerInference(ortEnv, enhSession, swappedCrop, opts.enhanceBlend)
+            val finalCrop = if (prep.enhSession != null && opts.enhanceBlend > 0.01f) {
+                val enhanced = runEnhancerInference(prep.ortEnv, prep.enhSession, swappedCrop, opts.enhanceBlend)
                 swappedCrop.recycle()
                 enhanced
             } else {
@@ -138,26 +320,63 @@ object OnnxSwapEngine {
                 maskPadding = opts.maskPadding,
             )
             finalCrop.recycle()
+            swappedCount++
         }
 
-        val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        outBitmap.setPixels(composite, 0, outW, 0, 0, outW, outH)
+        val outBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888).apply {
+            setPixels(composite, 0, outW, 0, 0, outW, outH)
+        }
         return OnnxSwapResult(
-            bitmap = outBitmap,
-            faces = tgtFaces.size,
-            elapsedMs = System.currentTimeMillis() - t0,
-            modelLabel = swapFile.name,
+            bitmap = outBmp,
+            faces = if (assignMode) tgtFaces.size else swappedCount,
+            elapsedMs = System.currentTimeMillis() - startedAtMs,
+            modelLabel = prep.modelLabel,
         )
+    }
+
+    fun swapBgrFrame(
+        prep: OnnxPreparedContext,
+        bgr: ByteArray,
+        w: Int,
+        h: Int,
+        activeSourceIndex: Int,
+        assignMode: Boolean,
+        assignments: List<OnnxAssignSpec>,
+        unassignedKeepOriginal: Boolean,
+        opts: SwapOptions,
+    ): Int {
+        val argb = NativePipe.bgrToArgb(bgr, w, h, w, h)
+        val bmp = Bitmap.createBitmap(argb, w, h, Bitmap.Config.ARGB_8888)
+        return try {
+            val res = swapBitmapWithContext(
+                prep = prep,
+                targetBitmap = bmp,
+                activeSourceIndex = activeSourceIndex,
+                assignMode = assignMode,
+                assignments = assignments,
+                unassignedKeepOriginal = unassignedKeepOriginal,
+                opts = opts,
+            )
+            val outBmp = res.bitmap ?: return 0
+            val outPx = IntArray(w * h)
+            outBmp.getPixels(outPx, 0, w, 0, 0, w, h)
+            outBmp.recycle()
+            val outBgr = NativePipe.argbToBgr(outPx, w, h)
+            System.arraycopy(outBgr, 0, bgr, 0, minOf(bgr.size, outBgr.size))
+            res.faces
+        } finally {
+            bmp.recycle()
+        }
     }
 
     private fun extractEmbedding(
         ortEnv: OrtEnvironment,
         session: OrtSession,
-        bitmap: Bitmap,
+        bmp: Bitmap,
         face: OnnxFace,
     ): FloatArray {
-        val m112 = OnnxFaceMath.estimateNorm(face.landmarks5, ARCFACE_SIZE)
-        val aligned = OnnxFaceMath.warpAffineCrop(bitmap, m112, ARCFACE_SIZE)
+        val m = OnnxFaceMath.estimateNorm(face.landmarks5, ARCFACE_SIZE)
+        val aligned = OnnxFaceMath.warpAffineCrop(bmp, m, ARCFACE_SIZE)
         val hw = ARCFACE_SIZE * ARCFACE_SIZE
         val px = IntArray(hw)
         aligned.getPixels(px, 0, ARCFACE_SIZE, 0, 0, ARCFACE_SIZE, ARCFACE_SIZE)

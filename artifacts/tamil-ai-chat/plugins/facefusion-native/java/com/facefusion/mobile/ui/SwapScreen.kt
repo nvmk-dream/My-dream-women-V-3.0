@@ -15,10 +15,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -51,6 +58,7 @@ import com.facefusion.mobile.FaceSwapperCard
 import com.facefusion.mobile.BatchItem
 import com.facefusion.mobile.BatchState
 import com.facefusion.mobile.ModelDownload
+import com.facefusion.mobile.onnx.OnnxModelDownloader
 import com.facefusion.mobile.OptionSegments
 import com.facefusion.mobile.OptionSlider
 import com.facefusion.mobile.OptionSteps
@@ -110,6 +118,18 @@ enum class TrimEdge { Start, End }
  * the other half -- the annotation lets Compose skip the screen, the cap stops asking it
  * to 25 times a second.
  */
+enum class ModelLoadStatus { Missing, Unloaded, Loading, Loaded, Error }
+
+@Immutable
+data class ModelLoadBarUi(
+    val status: ModelLoadStatus = ModelLoadStatus.Unloaded,
+    val modelName: String = "HyperSwap 1a",
+    val runtimeLabel: String = "",
+    val elapsedSec: Float? = null,
+    val liveLoadingSec: Int = 0,
+    val errorNote: String? = null,
+)
+
 @Immutable
 data class RunUi(
     val busy: Boolean = false,
@@ -324,19 +344,35 @@ fun SwapScreen(
     onDeleteOutput: () -> Unit,
     onSwap: () -> Unit,
     onCancel: () -> Unit,
+    modelBar: ModelLoadBarUi = ModelLoadBarUi(),
+    onLoadModels: () -> Unit = {},
+    onUnloadModels: () -> Unit = {},
     modelsMissing: Boolean,
     /** Why the models are missing when it is not simply "never downloaded". */
     modelsMissingNote: String? = null,
     onDownload: () -> Unit,
     onnxAvailable: Boolean = false,
     onUploadOnnx: () -> Unit = {},
+    onAutoDownloadOnnx: () -> Unit = {},
     onShareLog: () -> Unit,
     onSave: () -> Unit,
     onShare: () -> Unit,
     onPickSourceCloud: () -> Unit = {},
+    onPickSourceCharacter: () -> Unit = {},
     onPickTargetCloud: () -> Unit = {},
     onOpenDownloadPopup: () -> Unit = {},
     onOpenOutputFullscreen: () -> Unit = {},
+    pageMode: SwapPageMode = SwapPageMode.PHOTO_SINGLE,
+    onPageModeChange: (SwapPageMode) -> Unit = {},
+    targetThumb: Bitmap? = null,
+    detectingFaces: Boolean = false,
+    onTapMultiPerson: (Int) -> Unit = {},
+    onClearMultiPerson: (Int) -> Unit = {},
+    onRescanFaces: () -> Unit = {},
+    onScanVideoFrame: () -> Unit = {},
+    onOpenVideoCrop: () -> Unit = {},
+    onPickMultiTarget: () -> Unit = onPickTarget,
+    onMultiSwapClick: () -> Unit = onSwap,
     modifier: Modifier = Modifier,
 ) {
     val idle = !run.busy && !run.preparing
@@ -378,6 +414,15 @@ fun SwapScreen(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        QuickModelLoadBar(
+            state = modelBar,
+            idle = idle && !preview.busy,
+            isOnnxMode = opts.isOnnx,
+            onLoad = onLoadModels,
+            onUnload = onUnloadModels,
+            onGet = { if (opts.isOnnx) onAutoDownloadOnnx() else onDownload() },
+        )
+
         // ---------------------------------------------------------------- processors
         //
         // Above Advanced, and named the way FaceFusion names them. The enhancer is a
@@ -767,6 +812,58 @@ fun SwapScreen(
         // onto two lines. The image does not stretch -- PreviewPane draws it
         // ContentScale.Fit, so a wider box is more room for the caption and more letterbox
         // around the same picture, at the same aspect ratio.
+        SwapModeTabBar(
+            mode = pageMode,
+            enabled = idle && !preview.busy,
+            onSelect = onPageModeChange,
+        )
+
+        if (pageMode.isMulti) {
+            VidmageMultiFaceSection(
+                mode = pageMode,
+                idle = idle,
+                hasTarget = hasTarget,
+                isVideoTarget = !imageTarget,
+                paneHeight = paneHeight,
+                targetAspect = targetAspect,
+                targetThumb = targetThumb ?: preview.original,
+                preview = preview,
+                run = run,
+                zoom = zoom,
+                personThumbs = personThumbs,
+                personAssignments = personAssignments,
+                sourceThumbs = sourceThumbs,
+                selectedPerson = selectedPerson,
+                unassignedKeepOriginal = opts.unassignedKeepOriginal,
+                detectingFaces = detectingFaces,
+                modelsMissing = modelsMissing,
+                modelsMissingNote = modelsMissingNote,
+                opts = opts,
+                onOptsChange = onOptsChange,
+                onDownload = onDownload,
+                onUploadOnnx = onUploadOnnx,
+                onAutoDownloadOnnx = onAutoDownloadOnnx,
+                onPickTarget = onPickMultiTarget,
+                onPickTargetCloud = onPickTargetCloud,
+                onCapturePhoto = onCapturePhoto,
+                onCaptureVideo = onCaptureVideo,
+                onClearTarget = onClearTarget,
+                onTapPersonCard = onTapMultiPerson,
+                onClearPersonAssignment = onClearMultiPerson,
+                onClearAllAssignments = onClearAssignments,
+                onRescanFaces = onRescanFaces,
+                onScanVideoFrame = onScanVideoFrame,
+                onOpenVideoCrop = onOpenVideoCrop,
+                onSwapClick = onMultiSwapClick,
+                onCancelRun = onCancel,
+                durationMs = durationMs,
+                trimStartMs = trimStartMs,
+                trimEndMs = trimEndMs,
+                inputFps = inputFps,
+                onTrimChange = onTrimChange,
+                onSavePreviewFrame = onSavePreviewFrame,
+            )
+        } else {
         val sourceBox = 104.dp
         // Only while face_swapper runs: a source is what the swapper swaps IN, and with it
         // off nothing reads one. Assign per person goes with it, being a choice of source.
@@ -784,29 +881,40 @@ fun SwapScreen(
                 footer = {
                     Row(
                         Modifier.fillMaxWidth().padding(top = 6.dp, start = 2.dp, end = 2.dp, bottom = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         OutlinedButton(
                             onClick = onPickSource,
                             enabled = idle,
                             modifier = Modifier.weight(1f).height(36.dp),
                             shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                         ) {
-                            Icon(Icons.Default.Add, null, Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Mobile Gallery", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Icon(Icons.Default.Add, null, Modifier.size(14.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("Gallery", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                         Button(
                             onClick = onPickSourceCloud,
                             enabled = idle,
                             modifier = Modifier.weight(1f).height(36.dp),
                             shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                         ) {
-                            Icon(painterResource(R.drawable.ic_cloud), null, Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
+                            Icon(painterResource(R.drawable.ic_cloud), null, Modifier.size(14.dp))
+                            Spacer(Modifier.width(3.dp))
                             Text("Cloud", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                        }
+                        FilledTonalButton(
+                            onClick = onPickSourceCharacter,
+                            enabled = idle,
+                            modifier = Modifier.weight(1.1f).height(36.dp).testTag("pick_source_character"),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        ) {
+                            Icon(Icons.Default.Person, null, Modifier.size(14.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("Character", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
                         }
                     }
                 },
@@ -889,6 +997,25 @@ fun SwapScreen(
                        enabled = idle)
             }
             if (assignMode) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (opts.unassignedKeepOriginal) "Unassigned faces stay Original"
+                        else "Unassigned faces use Source 1",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { onOptsChange(opts.copy(unassignedKeepOriginal = !opts.unassignedKeepOriginal)) },
+                        enabled = idle,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Text(if (opts.unassignedKeepOriginal) "Keep Original: ON" else "Keep Original: OFF", fontSize = 11.sp)
+                    }
+                }
                 Text(stringResource(if (personThumbs.isEmpty())
                                         R.string.swap_assign_no_people
                                     else R.string.swap_assign_hint),
@@ -1130,6 +1257,7 @@ fun SwapScreen(
                             note = modelsMissingNote,
                             isOnnxMode = opts.isOnnx,
                             onUploadOnnx = onUploadOnnx,
+                            onAutoDownloadOnnx = onAutoDownloadOnnx,
                             onUseAutoDownload = if (opts.isOnnx) {
                                 { onOptsChange(opts.copy(swapper = "hyperswap")) }
                             } else null,
@@ -1178,6 +1306,13 @@ fun SwapScreen(
             Column {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Caption(stringResource(R.string.swap_clip), Modifier.weight(1f))
+                    TextButton(
+                        onClick = onOpenVideoCrop,
+                        enabled = idle,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) {
+                        Text("Crop Minutes", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
                     Text(
                         "${fmt(trimStartMs)} – ${fmt(trimEndMs)}",
                         style = MaterialTheme.typography.bodySmall,
@@ -1403,6 +1538,8 @@ fun SwapScreen(
         // list at one item to make deleting from a two-clip queue look like a button that
         // wiped everything. A queue is only ever non-empty because the user built one, so a
         // one-row card is not furniture: it is the last clip they queued, still there.
+        }
+
         if (batch.isNotEmpty()) {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(vertical = 4.dp)) {
@@ -1791,7 +1928,7 @@ fun SwapScreen(
 
         // The pinned copy. Same handler, same enablement, same words -- a second button
         // that could disagree with the first would be worse than no second button.
-        if ((!imageTarget || photoMakesVideo) && !actionOnScreen) Surface(
+        if (!pageMode.isMulti && (!imageTarget || photoMakesVideo) && !actionOnScreen) Surface(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
             tonalElevation = 3.dp,
             shadowElevation = 8.dp,
@@ -1943,6 +2080,7 @@ fun DownloadOverlay(
     isOnnxMode: Boolean = false,
     onUploadOnnx: (() -> Unit)? = null,
     onUseAutoDownload: (() -> Unit)? = null,
+    onAutoDownloadOnnx: (() -> Unit)? = null,
 ) {
     Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)) {
         Column(
@@ -1951,6 +2089,35 @@ fun DownloadOverlay(
             verticalArrangement = Arrangement.Center,
         ) {
             when {
+                OnnxModelDownloader.running -> {
+                    Text(
+                        OnnxModelDownloader.currentLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontFamily = FontFamily.Monospace,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { OnnxModelDownloader.progress },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(
+                            R.string.dl_progress,
+                            OnnxModelDownloader.doneBytes / 1048576,
+                            OnnxModelDownloader.totalBytes / 1048576,
+                            OnnxModelDownloader.fileIndex,
+                            OnnxModelDownloader.fileCount,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    TextButton(onClick = { OnnxModelDownloader.cancel() }) {
+                        Text("Cancel", color = MaterialTheme.colorScheme.error)
+                    }
+                }
                 ModelDownload.running -> {
                     Text(ModelDownload.currentName,
                          style = MaterialTheme.typography.bodyMedium,
@@ -1972,29 +2139,39 @@ fun DownloadOverlay(
                     )
                 }
                 else -> {
+                    val activeErr = if (isOnnxMode) OnnxModelDownloader.error else ModelDownload.error
                     Text(
-                        if (isOnnxMode) "Upload .onnx Models"
+                        if (isOnnxMode) "ONNX Models Required"
                         else stringResource(R.string.dl_models_required),
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        ModelDownload.error ?: note ?: stringResource(R.string.dl_not_on_device),
+                        activeErr ?: note ?: stringResource(R.string.dl_not_on_device),
                         style = MaterialTheme.typography.bodySmall,
                         textAlign = TextAlign.Center,
-                        color = if (ModelDownload.error != null)
+                        color = if (activeErr != null)
                             MaterialTheme.colorScheme.error
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(12.dp))
-                    if (isOnnxMode && onUploadOnnx != null) {
-                        Button(onUploadOnnx, shape = RoundedCornerShape(14.dp)) {
-                            Text("Upload .onnx")
+                    if (isOnnxMode) {
+                        Button(
+                            onClick = { (onAutoDownloadOnnx ?: onUploadOnnx)?.invoke() },
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Text("Auto Download ONNX")
+                        }
+                        if (onUploadOnnx != null) {
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedButton(onUploadOnnx, shape = RoundedCornerShape(14.dp)) {
+                                Text("Upload / Manage (.onnx)")
+                            }
                         }
                         if (onUseAutoDownload != null) {
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(4.dp))
                             TextButton(onUseAutoDownload) {
-                                Text("Use Auto Download (NPU/GPU)")
+                                Text("Use Built-in Engine (1a/1b/1c)")
                             }
                         }
                     } else {
@@ -2069,6 +2246,265 @@ private fun FaceEditorSliders(opts: SwapOptions, onOptsChange: (SwapOptions) -> 
     if (opts.editor.any { it != 0f }) {
         TextButton(onClick = { onOptsChange(opts.copy(editor = SwapOptions().editor)) }) {
             Text(stringResource(R.string.opt_edit_reset))
+        }
+    }
+}
+
+
+@Composable
+private fun QuickModelLoadBar(
+    state: ModelLoadBarUi,
+    idle: Boolean,
+    isOnnxMode: Boolean,
+    onLoad: () -> Unit,
+    onUnload: () -> Unit,
+    onGet: () -> Unit,
+) {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val targetBg = when (state.status) {
+        ModelLoadStatus.Loaded -> if (isDark) Color(0xFF0B291B) else Color(0xFFECFDF5)
+        ModelLoadStatus.Loading -> if (isDark) Color(0xFF2B2111) else Color(0xFFFFFBEB)
+        ModelLoadStatus.Unloaded -> if (isDark) Color(0xFF241A1E) else Color(0xFFFFF1F2)
+        ModelLoadStatus.Error -> MaterialTheme.colorScheme.errorContainer
+        ModelLoadStatus.Missing -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val targetBorder = when (state.status) {
+        ModelLoadStatus.Loaded -> if (isDark) Color(0xFF22C55E) else Color(0xFF16A34A)
+        ModelLoadStatus.Loading -> Color(0xFFF59E0B)
+        ModelLoadStatus.Unloaded -> if (isDark) Color(0xFF6B3A4D) else Color(0xFFFBCFE8)
+        ModelLoadStatus.Error -> MaterialTheme.colorScheme.error
+        ModelLoadStatus.Missing -> MaterialTheme.colorScheme.outline
+    }
+    val bgColor by animateColorAsState(targetBg, tween(250), label = "modelBarBg")
+    val borderColor by animateColorAsState(targetBorder, tween(250), label = "modelBarBorder")
+    val accentGreen = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+    val accentAmber = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    val accentRose = if (isDark) Color(0xFFF472B6) else Color(0xFF9D174D)
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("model_load_bar"),
+        shape = RoundedCornerShape(14.dp),
+        color = bgColor,
+        border = BorderStroke(
+            width = if (state.status == ModelLoadStatus.Loaded) 1.5.dp else 1.dp,
+            color = borderColor,
+        ),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                when (state.status) {
+                    ModelLoadStatus.Loaded -> Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(accentGreen),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Default.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = Color.White,
+                        )
+                    }
+                    ModelLoadStatus.Loading -> CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.2.dp,
+                        color = accentAmber,
+                    )
+                    ModelLoadStatus.Error, ModelLoadStatus.Unloaded -> Icon(
+                        Icons.Default.Warning,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = if (state.status == ModelLoadStatus.Error) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            accentRose
+                        },
+                    )
+                    ModelLoadStatus.Missing -> Icon(
+                        Icons.Default.Warning,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Column(Modifier.weight(1f)) {
+                    val headline = when (state.status) {
+                        ModelLoadStatus.Loaded -> stringResource(R.string.model_bar_loaded, state.modelName)
+                        ModelLoadStatus.Loading -> stringResource(
+                            R.string.model_bar_loading,
+                            state.modelName,
+                            state.liveLoadingSec,
+                        )
+                        ModelLoadStatus.Unloaded -> stringResource(R.string.model_bar_unloaded, state.modelName)
+                        ModelLoadStatus.Missing -> stringResource(R.string.model_bar_missing, state.modelName)
+                        ModelLoadStatus.Error -> stringResource(
+                            R.string.model_bar_error,
+                            state.errorNote?.take(36) ?: "error",
+                        )
+                    }
+                    val headlineColor = when (state.status) {
+                        ModelLoadStatus.Loaded -> accentGreen
+                        ModelLoadStatus.Loading -> accentAmber
+                        ModelLoadStatus.Unloaded -> accentRose
+                        ModelLoadStatus.Error -> MaterialTheme.colorScheme.error
+                        ModelLoadStatus.Missing -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Text(
+                        text = headline,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = headlineColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val sub = when (state.status) {
+                        ModelLoadStatus.Loaded -> buildString {
+                            if (state.runtimeLabel.isNotBlank()) append(state.runtimeLabel)
+                            state.elapsedSec?.let { s ->
+                                if (isNotEmpty()) append(" · ")
+                                append("%.1fs".format(s))
+                            }
+                            if (isEmpty()) append("Ready to swap")
+                        }
+                        ModelLoadStatus.Loading -> buildString {
+                            if (state.runtimeLabel.isNotBlank()) append(state.runtimeLabel)
+                            if (isNotEmpty()) append(" · ")
+                            append("Preparing models…")
+                        }
+                        ModelLoadStatus.Unloaded -> buildString {
+                            if (state.runtimeLabel.isNotBlank()) {
+                                append(state.runtimeLabel)
+                                append(" · ")
+                            }
+                            append(stringResource(R.string.model_bar_tap_load))
+                        }
+                        ModelLoadStatus.Missing -> stringResource(
+                            if (isOnnxMode) R.string.model_bar_tap_get else R.string.model_bar_tap_get,
+                        )
+                        ModelLoadStatus.Error -> state.errorNote ?: "Tap Retry to reload"
+                    }
+                    Text(
+                        text = sub,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (state.status == ModelLoadStatus.Loaded) {
+                            accentGreen.copy(alpha = 0.85f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                when (state.status) {
+                    ModelLoadStatus.Loaded -> OutlinedButton(
+                        onClick = onUnload,
+                        enabled = idle,
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("model_load_action_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, accentGreen),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.model_bar_btn_unload),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = accentGreen,
+                            maxLines = 1,
+                        )
+                    }
+                    ModelLoadStatus.Loading -> FilledTonalButton(
+                        onClick = {},
+                        enabled = false,
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("model_load_action_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.model_bar_btn_loading),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
+                    ModelLoadStatus.Unloaded -> Button(
+                        onClick = onLoad,
+                        enabled = idle,
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("model_load_action_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.model_bar_btn_load),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
+                    ModelLoadStatus.Missing -> Button(
+                        onClick = onGet,
+                        enabled = idle,
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("model_load_action_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.model_bar_btn_get),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
+                    ModelLoadStatus.Error -> Button(
+                        onClick = onLoad,
+                        enabled = idle,
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("model_load_action_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.model_bar_btn_retry),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            if (state.status == ModelLoadStatus.Loading) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = accentAmber,
+                    trackColor = accentAmber.copy(alpha = 0.2f),
+                )
+            }
         }
     }
 }

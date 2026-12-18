@@ -215,6 +215,9 @@ class PreviewEngine {
      * ffpipe, so it can simply be pushed to a loaded pipeline -- see [applyOptions].
      */
     private var loadedSwapper: String? = null
+    private var loadedEnhancer: Boolean = false
+    private var loadedLipSync: Boolean = false
+    private var loadedFaceEditor: Boolean = false
 
     /** The options the loaded pipeline currently has, as last pushed or loaded. */
     private var loadedOpts: SwapOptions? = null
@@ -261,12 +264,29 @@ class PreviewEngine {
      *  mouths the new one. */
     private var appliedVoiceTrim: Pair<Long, Long>? = null
 
+    /** True when native models are currently loaded in memory (even before a source is picked). */
+    val hasLoadedModels: Boolean get() = loadedSwapper != null
+
     /** True when a pipeline is loaded AND a source face has been applied to it. */
     val isWarm: Boolean get() = loadedSwapper != null && appliedSlots.isNotEmpty()
+
+    fun needsReloadFor(opts: SwapOptions): Boolean {
+        if (loadedSwapper == null || loadedSwapper != opts.swapper) return true
+        if (opts.faceEnhance && !loadedEnhancer) return true
+        if (opts.lipSync && !loadedLipSync) return true
+        if ((opts.faceEdit || opts.faceAnimate) && !loadedFaceEditor) return true
+        return false
+    }
+
+    fun isModelsLoadedFor(opts: SwapOptions): Boolean =
+        loadedSwapper != null && !needsReloadFor(opts)
 
     fun invalidate() {
         if (loadedSwapper != null) NativePipe.release()
         loadedSwapper = null
+        loadedEnhancer = false
+        loadedLipSync = false
+        loadedFaceEditor = false
         loadedOpts = null
         // ⚠ Cleared HERE too, not only where it is set. It is the claim "the pipeline is
         // holding these faces", and a claim that outlives the pipeline is the same stale
@@ -286,13 +306,46 @@ class PreviewEngine {
      * that can load a model.
      */
     fun applyOptions(opts: SwapOptions) {
-        if (loadedSwapper == null || loadedSwapper != opts.swapper) return
+        if (!isModelsLoadedFor(opts)) return
         if (loadedOpts == opts) return
         if (NativePipe.setOptions(opts)) {
             loadedOpts = opts
             // Not part of setOptions: Live sets the same switch for its own session.
             NativePipe.setSwapEnabled(opts.swapsFace)
         }
+    }
+
+    suspend fun warmModelsOnly(
+        libDir: String,
+        modelDir: String,
+        opts: SwapOptions,
+    ): String? = withContext(Dispatchers.Default) {
+        if (isModelsLoadedFor(opts)) {
+            applyOptions(opts)
+            return@withContext null
+        }
+        invalidate()
+        if (!NativePipe.init(libDir, libDir, modelDir, opts))
+            return@withContext "Could not load the models: " + NativePipe.lastError()
+        loadedSwapper = opts.swapper
+        loadedEnhancer = opts.faceEnhance
+        loadedLipSync = opts.lipSync
+        loadedFaceEditor = opts.faceEdit || opts.faceAnimate
+        loadedOpts = opts
+        NativePipe.setSwapEnabled(opts.swapsFace)
+        null
+    }
+
+    fun adoptExternalInit(opts: SwapOptions, slots: List<SourceSlot> = emptyList()) {
+        loadedSwapper = opts.swapper
+        loadedEnhancer = loadedEnhancer || opts.faceEnhance
+        loadedLipSync = loadedLipSync || opts.lipSync
+        loadedFaceEditor = loadedFaceEditor || opts.faceEdit || opts.faceAnimate
+        loadedOpts = opts
+        appliedSlots = slots.map { it.tag }
+        appliedVoice = null
+        appliedVoiceTrim = null
+        audioFps = 0.0
     }
 
     /**
@@ -355,12 +408,15 @@ class PreviewEngine {
         //   options  -> push them to the loaded pipeline, no I/O at all
         //   source   -> one gate check and one setSource
         //   swapper  -> a genuine reload, because it is a different model file
-        val reload = loadedSwapper != opts.swapper
+        val reload = needsReloadFor(opts)
         if (reload) {
             invalidate()
             if (!NativePipe.init(libDir, libDir, modelDir, opts))
                 return@withContext "Could not load the models: " + NativePipe.lastError()
             loadedSwapper = opts.swapper
+            loadedEnhancer = opts.faceEnhance
+            loadedLipSync = opts.lipSync
+            loadedFaceEditor = opts.faceEdit || opts.faceAnimate
             loadedOpts = opts
             NativePipe.setSwapEnabled(opts.swapsFace)
         } else {

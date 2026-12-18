@@ -27,6 +27,7 @@ import com.facefusion.mobile.cloud.CloudUploadResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -123,6 +124,12 @@ class MainActivity : ComponentActivity() {
      * preview and do nothing at all in the output -- the worst shape a bug can take.
      */
     private var swapPersonIdentity by mutableStateOf<Map<Int, FloatArray>>(emptyMap())
+    private var swapPageMode by mutableStateOf(SwapPageMode.PHOTO_SINGLE)
+    private var multiFaceDetecting by mutableStateOf(false)
+    private var multiPickerPersonIndex by mutableStateOf<Int?>(null)
+    private var pendingAssignToPerson by mutableStateOf<Int?>(null)
+    private var videoCropDialogOpen by mutableStateOf(false)
+    private var videoCropPreviewFrame by mutableStateOf<Bitmap?>(null)
     private var liveLargestOnly by mutableStateOf(false)
     private var targetFile by mutableStateOf<File?>(null)
     private var targetName by mutableStateOf<String?>(null)
@@ -524,6 +531,11 @@ class MainActivity : ComponentActivity() {
     private var previewWarm by mutableStateOf(false)
     private var previewBusy by mutableStateOf(false)
     private var previewNote by mutableStateOf<String?>(null)
+    private var modelBarState by mutableStateOf(ModelLoadStatus.Unloaded)
+    private var modelBarElapsedSec by mutableStateOf<Float?>(null)
+    private var modelBarLiveSecs by mutableStateOf(0)
+    private var modelBarError by mutableStateOf<String?>(null)
+    private var modelLoadStartedMs = 0L
     private var targetAspect by mutableStateOf(16f / 9f)
 
     /**
@@ -534,6 +546,7 @@ class MainActivity : ComponentActivity() {
      */
     private var targetImage by mutableStateOf<Bitmap?>(null)
     private var cloudPickerFor by mutableStateOf<CloudPickTarget?>(null)
+    private var showCharacterPicker by mutableStateOf(false)
     private var savePopupOpen by mutableStateOf(false)
     private var outputFullscreenOpen by mutableStateOf(false)
     private var customSaveTreeUri by mutableStateOf<Uri?>(null)
@@ -632,11 +645,17 @@ class MainActivity : ComponentActivity() {
      */
     private fun setSourceFrom(uri: Uri) {
         val at = addToSources(uri) ?: return
+        val targetPerson = pendingAssignToPerson
+        pendingAssignToPerson = null
         swapSourceIndex = at
         liveSourceIndex = at
         swapBrushKeepOriginal = false
-        // A different face means the loaded pipeline is holding the wrong embedding.
-        previewOptionsChanged()
+        if (targetPerson != null && swapPageMode.isMulti) {
+            assignMultiPerson(targetPerson, at)
+        } else {
+            // A different face means the loaded pipeline is holding the wrong embedding.
+            previewOptionsChanged()
+        }
     }
 
     /**
@@ -1060,16 +1079,139 @@ class MainActivity : ComponentActivity() {
      * Called after each init -- the preview's, the run's, the player's -- because native
      * assignments do not survive one. Returns how many landed.
      */
+    private fun ensureNativePersonIdentity(person: Int): FloatArray? {
+        swapPersonIdentity[person]?.let { if (it.size == 512) return it }
+        val frame = swapPersonSnapshot ?: return null
+        val box = swapPersonBoxes?.asList()?.chunked(5)?.getOrNull(person) ?: return null
+        val soft = frame.asArgb8888() ?: return null
+        val px = IntArray(soft.width * soft.height)
+        soft.getPixels(px, 0, soft.width, 0, 0, soft.width, soft.height)
+        val cx = (box[0] + box[2]) / 2f
+        val cy = (box[1] + box[3]) / 2f
+        val bgr = NativePipe.argbToBgr(px, soft.width, soft.height)
+        val id = NativePipe.assignFaceAt(bgr, soft.width, soft.height, cx, cy, 0, true)
+        if (id.size == 512) {
+            swapPersonIdentity = swapPersonIdentity + (person to id)
+            return id
+        }
+        return null
+    }
+
     private fun restoreSwapAssignments(): Int {
         if (!swapAssignMode) return 0
+        NativePipe.clearFaceSourceAssignments()
         var n = 0
-        for ((person, slot) in swapPersonAssignments) {
-            val identity = swapPersonIdentity[person] ?: continue
-            val keep = slot == KEEP_ORIGINAL
-            if (NativePipe.restoreFaceAssignment(identity, if (keep) 0 else slot, keep)) n++
-            else appendLog("could not restore the choice for person ${person + 1}")
+        val count = maxOf(swapPersonThumbs.size, (swapPersonIdentity.keys.maxOrNull() ?: -1) + 1)
+        for (person in 0 until count) {
+            val identity = ensureNativePersonIdentity(person) ?: continue
+            val slot = swapPersonAssignments[person]
+            val assigned = slot != null && slot != KEEP_ORIGINAL && slot in sources.indices
+            if (assigned) {
+                if (NativePipe.restoreFaceAssignment(identity, slot!!, false)) n++
+                else appendLog("could not restore choice for person ${person + 1}")
+            } else if (opts.unassignedKeepOriginal) {
+                NativePipe.restoreFaceAssignment(identity, 0, true)
+            }
         }
         return n
+    }
+
+    private fun buildOnnxAssignments(): List<OnnxAssignSpec> {
+        val out = mutableListOf<OnnxAssignSpec>()
+        val count = maxOf(swapPersonThumbs.size, (swapPersonIdentity.keys.maxOrNull() ?: -1) + 1)
+        for (person in 0 until count) {
+            val emb = swapPersonIdentity[person] ?: continue
+            if (emb.size != 512) continue
+            val slot = swapPersonAssignments[person]
+            val sourceIdx = if (slot != null && slot in sources.indices) slot else KEEP_ORIGINAL
+            out += OnnxAssignSpec(targetEmbedding = emb, sourceIndex = sourceIdx)
+        }
+        return out
+    }
+
+    private fun onPageModeSelected(next: SwapPageMode) {
+        if (swapPageMode == next) return
+        swapPageMode = next
+        val wantMulti = next.isMulti
+        if (swapAssignMode != wantMulti) {
+            swapAssignMode = wantMulti
+            swapBrushKeepOriginal = false
+            NativePipe.setFaceAssignEnabled(wantMulti)
+            if (wantMulti) {
+                NativePipe.clearReferenceFace()
+                showFaceBoxes = true
+                faceDetectNonce++
+            } else {
+                resetSwapPersonState()
+                previewOptionsChanged(reloads = false)
+            }
+        }
+    }
+
+    private fun assignMultiPerson(person: Int, sourceSlot: Int?) {
+        if (person !in swapPersonThumbs.indices) return
+        swapSelectedPerson = person
+        if (sourceSlot == null || sourceSlot == KEEP_ORIGINAL) {
+            swapPersonAssignments = swapPersonAssignments - person
+            status = getString(R.string.swap_assign_kept, person + 1)
+        } else if (sourceSlot in sources.indices) {
+            swapPersonAssignments = swapPersonAssignments + (person to sourceSlot)
+            swapSourceIndex = sourceSlot
+            status = getString(R.string.swap_assign_set, person + 1, sourceSlot + 1)
+        }
+        if (!opts.isOnnx && previewWarm) {
+            lifecycleScope.launch {
+                withContext(Dispatchers.Default) { restoreSwapAssignments() }
+                if (swappedFrame != null) refreshSwapped(force = false)
+            }
+        } else if (swappedFrame != null) {
+            refreshSwapped(force = false)
+        }
+    }
+
+    private fun scanVideoFrameForNewPeople() {
+        val frame = originalFrame ?: return
+        if (multiFaceDetecting) return
+        multiFaceDetecting = true
+        lifecycleScope.launch {
+            try {
+                val detected = withContext(Dispatchers.Default) {
+                    val soft = frame.asArgb8888() ?: frame
+                    OnnxSwapEngine.detectTargets(
+                        this@MainActivity, soft, opts.detectorScore, extractEmbeddings = true
+                    )
+                }
+                if (detected.isEmpty()) {
+                    status = "No faces found on current frame"
+                    return@launch
+                }
+                var added = 0
+                val thumbs = swapPersonThumbs.toMutableList()
+                val ids = swapPersonIdentity.toMutableMap()
+                for (det in detected) {
+                    val emb = det.normEmbedding
+                    val isDup = if (emb != null) {
+                        ids.values.any { existing ->
+                            OnnxSwapEngine.faceDistance(existing, emb) < minOf(0.45f, opts.referenceDistance)
+                        }
+                    } else false
+                    if (!isDup) {
+                        val boxList = listOf(det.box.left, det.box.top, det.box.right, det.box.bottom, det.score)
+                        val thumb = cropPersonThumb(frame, boxList) ?: continue
+                        val idx = thumbs.size
+                        thumbs += thumb
+                        if (emb != null) ids[idx] = emb
+                        added++
+                    }
+                }
+                swapPersonThumbs = thumbs
+                swapPersonIdentity = ids
+                status = if (added > 0) "Added $added new person(s) (total ${thumbs.size})"
+                else "All faces on this frame are already in the list"
+            } finally {
+                multiFaceDetecting = false
+            }
+        }
     }
 
     /**
@@ -1156,6 +1298,52 @@ class MainActivity : ComponentActivity() {
             refreshModelsMissing()
             previewOptionsChanged(hard = true)
             toast(res.summaryText())
+        }
+    }
+
+    private fun startOnnxDownload(slots: List<OnnxSlot>? = null) {
+        if (OnnxModelDownloader.running) {
+            toast("ONNX download already in progress")
+            return
+        }
+        val specs = if (slots == null) {
+            OnnxModelDownloader.missingRecommendedSpecs(this)
+        } else {
+            slots.map { OnnxModelDownloader.specFor(it) }
+        }
+        if (specs.isEmpty()) {
+            onnxStatusMessage = "Core ONNX models are already installed!"
+            refreshModelsMissing()
+            toast("Core ONNX models already ready")
+            return
+        }
+        onnxStatusMessage = "Downloading ${specs.size} ONNX model(s)..."
+        lifecycleScope.launch {
+            val err = withContext(Dispatchers.IO) {
+                OnnxModelDownloader.download(
+                    ctx = this@MainActivity,
+                    specs = specs,
+                    source = downloadSource,
+                ) { _ ->
+                    runOnUiThread {
+                        modelsVersion++
+                        refreshModelsMissing()
+                    }
+                }
+            }
+            modelsVersion++
+            refreshModelsMissing()
+            if (err == null) {
+                onnxStatusMessage = "Downloaded: ${specs.joinToString(", ") { it.fileName }}"
+                if (!opts.isOnnx && OnnxModelManager.hasSwapPipeline(this@MainActivity)) {
+                    applyOpts(opts.copy(swapper = SwapOptions.SWAPPER_ONNX))
+                }
+                previewOptionsChanged(hard = true)
+                toast("ONNX download complete!")
+            } else {
+                onnxStatusMessage = err
+                toast(err)
+            }
         }
     }
 
@@ -1777,6 +1965,7 @@ class MainActivity : ComponentActivity() {
         }
         if (intent?.getStringExtra("download") != null) onDownloadTapped()
 
+        handleBridgeSourceIntent(intent)
         setContent {
             FaceFusionTheme(darkTheme) {
                 // The download runs in a service, on its own thread. Rather than trust a
@@ -1857,60 +2046,105 @@ class MainActivity : ComponentActivity() {
                 // switch's initial value, because the detector has to have run first -- and
                 // it is exactly the question the user has when a second face is on screen.
                 // One yoloface pass, ~2 ms, and no identity work at all.
-                LaunchedEffect(originalFrame, showFaceBoxes, swapAssignMode, previewWarm,
-                               busy, targetVersion, faceDetectNonce) {
+                LaunchedEffect(originalFrame, showFaceBoxes, swapAssignMode, swapPageMode, previewWarm,
+                               busy, targetVersion, faceDetectNonce, opts.swapper) {
                     val frame = originalFrame
-                    // The boxes belong to ONE frame. The moment the frame changes they are
-                    // wrong, and being wrong on screen is worse than being absent -- so they
-                    // go immediately, before anything below decides whether to recompute.
                     if (faceBoxFrame !== frame) {
                         faceBoxes = null
                         faceBoxFrame = null
                     }
                     val decide = autoBoxTarget != targetVersion
-                    if (frame == null || !previewWarm || busy ||
-                        (!showFaceBoxes && !decide)) {
-                        if (!showFaceBoxes && !decide) faceBoxes = null
+                    val needMultiScan = swapPageMode.isMulti || swapAssignMode
+                    val canUseNative = !opts.isOnnx && previewWarm
+                    if (frame == null || busy ||
+                        (!showFaceBoxes && !decide && !needMultiScan)) {
+                        if (!showFaceBoxes && !decide && !needMultiScan) faceBoxes = null
                         return@LaunchedEffect
                     }
-                    val found = withContext(Dispatchers.Default) {
+                    if (!canUseNative && !opts.isOnnx && !needMultiScan) {
+                        return@LaunchedEffect
+                    }
+
+                    multiFaceDetecting = needMultiScan && swapPersonSnapshotTarget != targetVersion
+                    val scanRes = withContext(Dispatchers.Default) {
                         runCatching {
-                            val soft = frame.asArgb8888()
-                                ?: return@runCatching null
-                            val px = IntArray(soft.width * soft.height)
-                            soft.getPixels(px, 0, soft.width, 0, 0, soft.width, soft.height)
-                            NativePipe.detectFaces(
-                                NativePipe.argbToBgr(px, soft.width, soft.height),
-                                soft.width, soft.height)
+                            val soft = frame.asArgb8888() ?: return@runCatching null
+                            if (canUseNative && !opts.isOnnx) {
+                                val px = IntArray(soft.width * soft.height)
+                                soft.getPixels(px, 0, soft.width, 0, 0, soft.width, soft.height)
+                                val raw = NativePipe.detectFaces(
+                                    NativePipe.argbToBgr(px, soft.width, soft.height),
+                                    soft.width, soft.height
+                                )
+                                val sortedChunks = raw?.asList()?.chunked(5)?.filter { it.size >= 5 }
+                                    ?.sortedBy { it[0] } ?: emptyList()
+                                val flat = FloatArray(sortedChunks.size * 5)
+                                sortedChunks.forEachIndexed { idx, b ->
+                                    for (k in 0 until 5) flat[idx * 5 + k] = b[k]
+                                }
+                                Pair(flat.takeIf { it.isNotEmpty() }, emptyMap<Int, FloatArray>())
+                            } else {
+                                val targets = OnnxSwapEngine.detectTargets(
+                                    this@MainActivity, soft, opts.detectorScore,
+                                    extractEmbeddings = needMultiScan && swapPersonSnapshotTarget != targetVersion
+                                )
+                                val flat = FloatArray(targets.size * 5)
+                                val embs = mutableMapOf<Int, FloatArray>()
+                                targets.forEachIndexed { idx, t ->
+                                    flat[idx * 5] = t.box.left
+                                    flat[idx * 5 + 1] = t.box.top
+                                    flat[idx * 5 + 2] = t.box.right
+                                    flat[idx * 5 + 3] = t.box.bottom
+                                    flat[idx * 5 + 4] = t.score
+                                    t.normEmbedding?.let { embs[idx] = it }
+                                }
+                                Pair(flat.takeIf { it.isNotEmpty() }, embs)
+                            }
                         }.getOrNull()
                     }
+                    multiFaceDetecting = false
+                    val found = scanRes?.first
+                    val foundEmbs = scanRes?.second ?: emptyMap()
+
                     if (decide) {
-                        // Once per target, whatever the answer: a user who turns the
-                        // overlay back off must not have it turned on again by the next
-                        // preview frame of the same clip.
                         autoBoxTarget = targetVersion
                         if ((found?.size ?: 0) >= 10) {
                             showFaceBoxes = true
-                            status = getString(R.string.status_faces_found,
-                                               (found?.size ?: 0) / 5)
+                            status = getString(R.string.status_faces_found, (found?.size ?: 0) / 5)
                         }
                     }
-                    faceBoxes = if (showFaceBoxes) found else null
-                    // Assign per person uses a PHOTO snapshot, not the moving preview.
-                    // The detector may still refresh faceBoxes for the optional overlay,
-                    // but the row and its assignment coordinates are created only once per
-                    // target. This removes thumbnail churn and prevents detector score
-                    // order from silently changing what Person 1/2 means.
-                    if (swapAssignMode && showFaceBoxes && found != null &&
+                    faceBoxes = if (showFaceBoxes || swapPageMode.isMulti) found else null
+                    if ((swapAssignMode || swapPageMode.isMulti) && found != null &&
                         swapPersonSnapshotTarget != targetVersion) {
                         swapPersonSnapshot = frame
                         swapPersonBoxes = found.copyOf()
                         swapPersonThumbs = found.asList().chunked(5).mapNotNull { b ->
                             if (b.size < 4) null else cropPersonThumb(frame, b)
                         }
+                        if (foundEmbs.isNotEmpty()) {
+                            swapPersonIdentity = foundEmbs
+                        }
                         swapPersonSnapshotTarget = targetVersion
                     }
                     faceBoxFrame = frame
+                }
+
+                LaunchedEffect(modelBarState) {
+                    if (modelBarState != ModelLoadStatus.Loading) {
+                        modelBarLiveSecs = 0
+                        return@LaunchedEffect
+                    }
+                    modelBarLiveSecs = 0
+                    while (modelBarState == ModelLoadStatus.Loading) {
+                        delay(500)
+                        if (modelBarState == ModelLoadStatus.Loading) {
+                            modelBarLiveSecs = ((System.currentTimeMillis() - modelLoadStartedMs) / 1000L).toInt()
+                        }
+                    }
+                }
+
+                LaunchedEffect(modelsMissing, opts.swapper, opts.faceEnhance, opts.lipSync, opts.faceEdit, opts.faceAnimate, screen, modelsVersion) {
+                    syncModelBarStatus()
                 }
 
                 LaunchedEffect(sourceUri, targetVersion, modelsMissing, opts.swapsFace) {
@@ -1928,6 +2162,7 @@ class MainActivity : ComponentActivity() {
                     {
                         if (screen == Screen.Live && it != Screen.Live) stopLive()
                         screen = it
+                        syncModelBarStatus()
                     },
                     showLive = true,
                     onBack = {
@@ -2020,7 +2255,11 @@ class MainActivity : ComponentActivity() {
                                 savedPath = savedPathLabel,
                                 onPickSource = { pickSource.launch("image/*") },
                                 onPickTarget = {
-                                    pickTarget.launch(arrayOf("video/*", "image/*"))
+                                    val mimes = when (swapPageMode) {
+                                        SwapPageMode.PHOTO_SINGLE, SwapPageMode.PHOTO_MULTI -> arrayOf("image/*")
+                                        SwapPageMode.VIDEO_SINGLE, SwapPageMode.VIDEO_MULTI -> arrayOf("video/*")
+                                    }
+                                    pickTarget.launch(mimes)
                                 },
                                 onClearSource = {
                                     confirm(R.string.faces_remove_title,
@@ -2112,11 +2351,22 @@ class MainActivity : ComponentActivity() {
                                     cancelRequested = true
                                     status = getString(R.string.status_cancelling)
                                 },
+                                modelBar = ModelLoadBarUi(
+                                    status = modelBarState,
+                                    modelName = currentSwapperLabel(),
+                                    runtimeLabel = currentRuntimeLabel(),
+                                    elapsedSec = modelBarElapsedSec,
+                                    liveLoadingSec = modelBarLiveSecs,
+                                    errorNote = modelBarError,
+                                ),
+                                onLoadModels = ::loadModelsManually,
+                                onUnloadModels = ::unloadModelsManually,
                                 modelsMissing = modelsMissing,
                                 modelsMissingNote = refusedTierNote(),
                                 onDownload = { onDownloadTapped() },
                                 onnxAvailable = modelsVersion >= 0 && OnnxModelManager.hasSwapPipeline(this@MainActivity),
                                 onUploadOnnx = { screen = Screen.Settings },
+                                onAutoDownloadOnnx = { startOnnxDownload(null) },
                                 onShareLog = { shareBugReport() },
                                 // A still saves the pane; a video saves its file.
                                 onSave = {
@@ -2125,9 +2375,39 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onShare = { shareResult() },
                                 onPickSourceCloud = { cloudPickerFor = CloudPickTarget.SOURCE },
+                                onPickSourceCharacter = { showCharacterPicker = true },
                                 onPickTargetCloud = { cloudPickerFor = CloudPickTarget.TARGET },
                                 onOpenDownloadPopup = { savePopupOpen = true },
                                 onOpenOutputFullscreen = { if (swappedFrame != null) outputFullscreenOpen = true },
+                                pageMode = swapPageMode,
+                                onPageModeChange = ::onPageModeSelected,
+                                targetThumb = originalFrame,
+                                detectingFaces = multiFaceDetecting,
+                                onTapMultiPerson = { pIdx ->
+                                    swapSelectedPerson = pIdx
+                                    refreshSavedFaces()
+                                    multiPickerPersonIndex = pIdx
+                                },
+                                onClearMultiPerson = { pIdx -> assignMultiPerson(pIdx, null) },
+                                onRescanFaces = {
+                                    resetSwapPersonState()
+                                    faceDetectNonce++
+                                },
+                                onScanVideoFrame = ::scanVideoFrameForNewPeople,
+                                onOpenVideoCrop = {
+                                    if (targetFile != null && durationMs > 0) {
+                                        videoCropPreviewFrame = originalFrame
+                                        videoCropDialogOpen = true
+                                    }
+                                },
+                                onPickMultiTarget = {
+                                    val mimes = if (swapPageMode.isVideo) arrayOf("video/*") else arrayOf("image/*")
+                                    pickTarget.launch(mimes)
+                                },
+                                onMultiSwapClick = {
+                                    if (swapPageMode == SwapPageMode.VIDEO_MULTI) runSwap()
+                                    else refreshSwapped(force = true)
+                                },
                             )
 
                             Screen.Live -> LiveScreen(
@@ -2246,12 +2526,12 @@ class MainActivity : ComponentActivity() {
                                     OnnxModelManager.deleteSlot(this@MainActivity, slot)
                                     onnxStatusMessage = "Deleted ${slot.label}"
                                     modelsVersion++
-                                    if (opts.isOnnx && !OnnxModelManager.hasSwapPipeline(this@MainActivity)) {
-                                        applyOpts(opts.copy(swapper = "hyperswap"))
-                                    }
                                     refreshModelsMissing()
                                     previewOptionsChanged(hard = true)
                                 },
+                                onDownloadOnnxAll = { startOnnxDownload(null) },
+                                onDownloadOnnxSlot = { slot -> startOnnxDownload(listOf(slot)) },
+                                onCancelOnnxDownload = { OnnxModelDownloader.cancel() },
                                 lowMemoryActive = ModelPaths.lowMemoryOn(this@MainActivity),
                                 onLowMemory =
                                     if (NativePipe.hasNcnnBackend()) ::onLowMemory
@@ -2338,6 +2618,78 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             onDismiss = { cloudPickerFor = null },
+                        )
+                    }
+                    if (showCharacterPicker) {
+                        CharacterAvatarPickerDialog(
+                            onPickedUri = { uri ->
+                                showCharacterPicker = false
+                                setSourceFrom(uri)
+                            },
+                            onDismiss = { showCharacterPicker = false },
+                        )
+                    }
+
+                    multiPickerPersonIndex?.let { pIdx ->
+                        MultiFaceSourcePickerDialog(
+                            personIndex = pIdx,
+                            personThumb = swapPersonThumbs.getOrNull(pIdx),
+                            sourceThumbs = sources.map { it.thumb },
+                            savedFaces = savedFaces,
+                            assignedSlot = swapPersonAssignments[pIdx]?.takeIf { it in sources.indices },
+                            onSelectExistingSource = { slotIdx ->
+                                multiPickerPersonIndex = null
+                                assignMultiPerson(pIdx, slotIdx)
+                            },
+                            onUseSavedFace = { uri ->
+                                multiPickerPersonIndex = null
+                                val slot = addToSources(uri)
+                                if (slot != null) assignMultiPerson(pIdx, slot)
+                            },
+                            onPickGallery = {
+                                multiPickerPersonIndex = null
+                                pendingAssignToPerson = pIdx
+                                pickSource.launch("image/*")
+                            },
+                            onPickCloud = {
+                                multiPickerPersonIndex = null
+                                pendingAssignToPerson = pIdx
+                                cloudPickerFor = CloudPickTarget.SOURCE
+                            },
+                            onCaptureCamera = {
+                                multiPickerPersonIndex = null
+                                pendingAssignToPerson = pIdx
+                                capture(video = false, forSource = true)
+                            },
+                            onKeepOriginal = {
+                                multiPickerPersonIndex = null
+                                assignMultiPerson(pIdx, null)
+                            },
+                            onDismiss = { multiPickerPersonIndex = null },
+                        )
+                    }
+
+                    if (videoCropDialogOpen && targetFile != null && durationMs > 0) {
+                        VideoCropOnUploadDialog(
+                            videoName = targetName,
+                            durationMs = durationMs,
+                            inputFps = inputFps,
+                            initialStartMs = trimStartMs,
+                            initialEndMs = trimEndMs,
+                            previewFrame = videoCropPreviewFrame ?: originalFrame,
+                            onSeekPreview = { seekMs ->
+                                scrubJob?.cancel()
+                                scrubJob = lifecycleScope.launch {
+                                    delay(90)
+                                    val got = previews.frameAt(seekMs)
+                                    if (got != null) videoCropPreviewFrame = got
+                                }
+                            },
+                            onConfirmRange = { sMs, eMs ->
+                                videoCropDialogOpen = false
+                                onTrimChanged(sMs, eMs, TrimEdge.Start)
+                            },
+                            onDismiss = { videoCropDialogOpen = false },
                         )
                     }
 
@@ -2467,6 +2819,63 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun handleBridgeSourceIntent(intent: Intent?) {
+        if (intent == null) return
+        val sourceUrl = intent.getStringExtra("ff_source_url")?.trim()
+        val targetUrl = intent.getStringExtra("ff_target_url")?.trim()
+        val charName = intent.getStringExtra("ff_character_name")?.trim().orEmpty()
+        if (sourceUrl.isNullOrEmpty() && targetUrl.isNullOrEmpty()) return
+
+        intent.removeExtra("ff_source_url")
+        intent.removeExtra("ff_target_url")
+        intent.removeExtra("ff_character_name")
+
+        if (screen == Screen.Live) stopLive()
+        screen = Screen.Swap
+        syncModelBarStatus()
+        if (!opts.swapEnabled) {
+            applyOpts(opts.copy(swapEnabled = true))
+        }
+        if (!targetUrl.isNullOrEmpty()) {
+            batchQueue = emptyList()
+        }
+
+        lifecycleScope.launch {
+            val srcDeferred = if (!sourceUrl.isNullOrEmpty()) {
+                async(Dispatchers.IO) {
+                    com.facefusion.mobile.cloud.AiGirlsCloudRepository.downloadUrlToCache(
+                        this@MainActivity, sourceUrl, "ff_bridge_src"
+                    )
+                }
+            } else null
+            val tgtDeferred = if (!targetUrl.isNullOrEmpty()) {
+                async(Dispatchers.IO) {
+                    com.facefusion.mobile.cloud.AiGirlsCloudRepository.downloadUrlToCache(
+                        this@MainActivity, targetUrl, "ff_bridge_tgt"
+                    )
+                }
+            } else null
+
+            val srcRes = srcDeferred?.await()
+            val tgtRes = tgtDeferred?.await()
+
+            srcRes?.onSuccess { uri ->
+                setSourceFrom(uri)
+                val msg = if (charName.isNotEmpty()) "$charName Face Swap ready ✨"
+                          else "Character avatar loaded as Source Face ✨"
+                toast(msg)
+            }?.onFailure {
+                toast("Source avatar load failed")
+            }
+
+            tgtRes?.onSuccess { uri ->
+                loadTargetImage(uri)
+            }?.onFailure {
+                toast("Target image load failed")
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         refreshModelsMissing()
@@ -2505,6 +2914,7 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra("api")
             toggleApi(on = true, lan = false, remember = false)
         }
+        handleBridgeSourceIntent(intent)
         setIntent(intent)
     }
 
@@ -2532,6 +2942,8 @@ class MainActivity : ComponentActivity() {
         refreshHostedFiles()
         // Hard: the models behind the loaded pipeline are not merely stale, they are the
         // other runtime's file format.
+        modelBarElapsedSec = null
+        syncModelBarStatus()
         previewOptionsChanged(hard = true)
         appendLog("runtime: " + (if (value.isEmpty()) "automatic" else value))
     }
@@ -2551,6 +2963,8 @@ class MainActivity : ComponentActivity() {
         ncnnGpu = value
         deviceUi = DeviceUi()
         probeDevice()
+        modelBarElapsedSec = null
+        syncModelBarStatus()
         previewOptionsChanged(hard = true)
         appendLog("ncnn unit: $value")
     }
@@ -2561,6 +2975,8 @@ class MainActivity : ComponentActivity() {
         NativePipe.release()
         ModelPaths.setLowMemory(this, value)
         lowMemory = value
+        modelBarElapsedSec = null
+        syncModelBarStatus()
         previewOptionsChanged(hard = true)
         appendLog("low memory: $value (" +
                   (if (ModelPaths.lowMemoryOn(this)) "on" else "off") + ")")
@@ -2697,6 +3113,7 @@ class MainActivity : ComponentActivity() {
     private fun refreshModelsMissing() {
         if (opts.isOnnx) {
             modelsMissing = OnnxModelManager.missingLabels(this).isNotEmpty()
+            syncModelBarStatus()
             return
         }
         // ModelPaths, not a fourth copy of the same list, and NOT deviceUi.tier -- see the
@@ -2706,6 +3123,142 @@ class MainActivity : ComponentActivity() {
         if (now != modelsMissing)
             android.util.Log.i("ffmodels", "missing=" + now + " " + absent)
         modelsMissing = now
+        syncModelBarStatus()
+    }
+
+    private fun currentSwapperLabel(): String = if (opts.isOnnx) {
+        OnnxModelManager.activeSwapperFile(this)?.nameWithoutExtension ?: "ONNX Swapper"
+    } else {
+        swapperDisplay(opts.swapper)
+    }
+
+    private fun currentRuntimeLabel(): String {
+        if (opts.isOnnx) return "ONNX"
+        val b = ModelPaths.backend(this)
+        if (b == ModelPaths.NCNN_TIER) {
+            val unit = when (ncnnGpu) {
+                "cpu" -> "CPU"
+                "gpu" -> "GPU"
+                else -> if (deviceUi.gpu) "GPU" else "CPU"
+            }
+            return "NCNN · $unit"
+        }
+        return "NPU · $tier"
+    }
+
+    private fun syncModelBarStatus() {
+        if (modelBarState == ModelLoadStatus.Loading) return
+        val next = when {
+            modelsMissing -> ModelLoadStatus.Missing
+            opts.isOnnx -> {
+                if (OnnxModelManager.isPreloadedFor(this, opts.faceEnhance)) ModelLoadStatus.Loaded
+                else ModelLoadStatus.Unloaded
+            }
+            else -> {
+                if (previews.isModelsLoadedFor(opts) && PipeGuard.uninterrupted(lastPipeSeq)) {
+                    ModelLoadStatus.Loaded
+                } else {
+                    ModelLoadStatus.Unloaded
+                }
+            }
+        }
+        if (next != ModelLoadStatus.Error) modelBarError = null
+        if (next != ModelLoadStatus.Loaded) modelBarElapsedSec = null
+        modelBarState = next
+    }
+
+    private fun loadModelsManually() {
+        if (busy || previewBusy || modelBarState == ModelLoadStatus.Loading) return
+        if (modelsMissing) {
+            if (opts.isOnnx) screen = Screen.Settings else onDownloadTapped()
+            return
+        }
+        modelBarError = null
+        modelLoadStartedMs = System.currentTimeMillis()
+        modelBarState = ModelLoadStatus.Loading
+
+        lifecycleScope.launch {
+            if (opts.isOnnx) {
+                val res = withContext(Dispatchers.Default) {
+                    OnnxModelManager.preloadModels(this@MainActivity, opts.faceEnhance)
+                }
+                if (!res.ok) {
+                    modelBarError = res.error ?: "Failed to load ONNX models"
+                    modelBarState = ModelLoadStatus.Error
+                    status = modelBarError!!
+                    statusIsError = true
+                    appendLog("ONNX load failed: ${modelBarError}")
+                    return@launch
+                }
+                val secs = res.elapsedMs / 1000f
+                modelBarElapsedSec = secs
+                modelBarState = ModelLoadStatus.Loaded
+                val label = currentSwapperLabel()
+                val rt = currentRuntimeLabel()
+                val secStr = "%.1fs".format(secs)
+                status = getString(R.string.status_models_loaded_in, label, rt, secStr)
+                statusIsError = false
+                appendLog("Loaded $label ($rt) in $secStr")
+            } else {
+                if (!PipeGuard.acquire("preload", 4000)) {
+                    modelBarError = pipeBusyMessage()
+                    modelBarState = ModelLoadStatus.Error
+                    status = modelBarError!!
+                    statusIsError = true
+                    return@launch
+                }
+                try {
+                    if (!PipeGuard.uninterrupted(lastPipeSeq)) {
+                        previews.invalidate()
+                        previewWarm = false
+                    }
+                    lastPipeSeq = PipeGuard.sequence
+                    val lib = applicationInfo.nativeLibraryDir
+                    val effectiveDir = withContext(Dispatchers.IO) {
+                        ModelPaths.effectiveModelDir(this@MainActivity, opts)
+                    }
+                    val err = previews.warmModelsOnly(lib, effectiveDir.absolutePath, opts)
+                    noteTierRejection()
+                    if (err != null) {
+                        modelBarError = err
+                        modelBarState = ModelLoadStatus.Error
+                        status = err
+                        statusIsError = true
+                        appendLog(err)
+                        return@launch
+                    }
+                    val secs = (System.currentTimeMillis() - modelLoadStartedMs) / 1000f
+                    modelBarElapsedSec = secs
+                    modelBarState = ModelLoadStatus.Loaded
+                    val label = currentSwapperLabel()
+                    val rt = currentRuntimeLabel()
+                    val secStr = "%.1fs".format(secs)
+                    status = getString(R.string.status_models_loaded_in, label, rt, secStr)
+                    statusIsError = false
+                    appendLog("Loaded $label ($rt) in $secStr")
+                } finally {
+                    PipeGuard.release()
+                }
+            }
+
+            if ((sourceUri != null || !opts.swapsFace) &&
+                (targetFile != null || targetImage != null) && !busy) {
+                refreshSwapped(force = true)
+            }
+        }
+    }
+
+    private fun unloadModelsManually() {
+        if (busy || previewBusy || modelBarState == ModelLoadStatus.Loading) return
+        if (opts.isOnnx) {
+            OnnxModelManager.releaseAllSessions()
+        }
+        invalidatePreview()
+        modelBarElapsedSec = null
+        modelBarError = null
+        modelBarState = if (modelsMissing) ModelLoadStatus.Missing else ModelLoadStatus.Unloaded
+        status = getString(R.string.status_models_unloaded)
+        statusIsError = false
     }
 
     /**
@@ -2773,10 +3326,19 @@ class MainActivity : ComponentActivity() {
         // Only the SWAPPER selects a different model file. Everything else is a per-frame
         // value the loaded pipeline can simply be told about, so it must not send the
         // preview cold -- going cold is what made a slider cost a model reload.
-        val reloads = fixed.swapper != opts.swapper
+        val reloads = if (fixed.isOnnx) {
+            !opts.isOnnx || !OnnxModelManager.isPreloadedFor(this, fixed.faceEnhance)
+        } else {
+            opts.isOnnx || (previews.hasLoadedModels && previews.needsReloadFor(fixed))
+        }
         opts = fixed
         fixed.save(this)
         refreshModelsMissing()
+        if (reloads && !fixed.isOnnx) {
+            // Keep previewWarm aligned with whether we actually need to re-init
+            previewWarm = false
+        }
+        syncModelBarStatus()
         // init() consumed the old options; the warm pipeline is now showing something the
         // user did not ask for. This REDRAWS -- clearing the pane and leaving it cleared
         // is how "Preparing preview..." became permanent, since nothing was left to ask
@@ -2998,6 +3560,7 @@ class MainActivity : ComponentActivity() {
         previews.invalidate()
         previewWarm = false
         clearPreviewFrames()
+        syncModelBarStatus()
     }
 
     /**
@@ -3043,7 +3606,10 @@ class MainActivity : ComponentActivity() {
         // `hard` is for a model that went away underneath the loaded pipeline. Still not
         // while a swap is reading it: the redraw below re-checks the files and reports the
         // missing one, which is the useful half of tearing it down anyway.
-        if (hard && !previewBusy) previews.invalidate()
+        if (hard && !previewBusy) {
+            previews.invalidate()
+            syncModelBarStatus()
+        }
         // Cold only when the pipeline really has to be rebuilt. `reloads` is false for a
         // per-frame option, whose new value refreshSwapped pushes to the warm pipeline --
         // going cold there would re-decode the source and re-run the gate to change a float.
@@ -3124,7 +3690,8 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (!previewWarm && !force) { skipRefresh("cold and not forced"); return }
-        if (opts.swapsFace && sourceUri == null) { skipRefresh("no source"); return }
+        val hasAssignedMulti = swapAssignMode && swapPersonAssignments.values.any { it in sources.indices }
+        if (opts.swapsFace && sourceUri == null && !hasAssignedMulti) { skipRefresh("no source"); return }
         // An image target has no targetFile -- it is held as a bitmap. Testing the
         // video handle here meant an image never previewed at all.
         if (targetFile == null && targetImage == null) { skipRefresh("no target"); return }
@@ -3184,7 +3751,14 @@ class MainActivity : ComponentActivity() {
                         previewNote = getString(R.string.status_cannot_read_source)
                         return@launch
                     }
+                    val needOnnxLoad = !OnnxModelManager.isPreloadedFor(this@MainActivity, opts.faceEnhance)
+                    if (needOnnxLoad) {
+                        modelLoadStartedMs = System.currentTimeMillis()
+                        modelBarError = null
+                        modelBarState = ModelLoadStatus.Loading
+                    }
                     val softFrame = frame.asArgb8888() ?: frame
+                    val onnxAssignments = if (swapAssignMode) buildOnnxAssignments() else emptyList()
                     val res = withContext(Dispatchers.Default) {
                         OnnxSwapEngine.swapStill(
                             ctx = this@MainActivity,
@@ -3192,7 +3766,19 @@ class MainActivity : ComponentActivity() {
                             activeSourceIndex = swapSourceIndex,
                             targetBitmap = softFrame,
                             opts = opts,
+                            assignMode = swapAssignMode,
+                            assignments = onnxAssignments,
+                            unassignedKeepOriginal = opts.unassignedKeepOriginal,
                         )
+                    }
+                    if (OnnxModelManager.isPreloadedFor(this@MainActivity, opts.faceEnhance)) {
+                        if (needOnnxLoad) {
+                            modelBarElapsedSec = (System.currentTimeMillis() - modelLoadStartedMs) / 1000f
+                        }
+                        modelBarState = ModelLoadStatus.Loaded
+                    } else if (res.error != null && needOnnxLoad) {
+                        modelBarError = res.error
+                        modelBarState = ModelLoadStatus.Error
                     }
                     when {
                         res.error != null -> {
@@ -3229,9 +3815,18 @@ class MainActivity : ComponentActivity() {
                         return@launch
                     }
 
+                    val needModelInit = !previews.isModelsLoadedFor(opts)
+                    if (needModelInit) {
+                        modelLoadStartedMs = System.currentTimeMillis()
+                        modelBarError = null
+                        modelBarState = ModelLoadStatus.Loading
+                    }
                     val lib = applicationInfo.nativeLibraryDir
+                    val effectiveDir = withContext(Dispatchers.IO) {
+                        ModelPaths.effectiveModelDir(this@MainActivity, opts)
+                    }
                     val err = previews.ensureReady(
-                        lib, models.absolutePath, opts,
+                        lib, effectiveDir.absolutePath, opts,
                         slots = prepared.slots,
                         activeSource = swapSourceIndex,
                         assignEnabled = swapAssignMode,
@@ -3244,16 +3839,20 @@ class MainActivity : ComponentActivity() {
                     // when the fallback then succeeded and there is no error to report.
                     noteTierRejection()
                     if (err != null) {
-                        // The LOG too, not just the pane. A bug report carries the log and
-                        // the status line; it does not carry the pane. So the one report
-                        // this project most needed to explain -- an 8 Elite Gen 5 whose
-                        // v81 tier loads and will not execute -- arrived with the failure
-                        // filling the screen and "-- run log --  (empty)" underneath it,
-                        // and the user had to photograph the pane to say what happened.
+                        if (needModelInit && !previews.hasLoadedModels) {
+                            modelBarError = err
+                            modelBarState = ModelLoadStatus.Error
+                        } else {
+                            syncModelBarStatus()
+                        }
                         appendLog(err)
                         previewNote = err
                         return@launch
                     }
+                    if (needModelInit) {
+                        modelBarElapsedSec = (System.currentTimeMillis() - modelLoadStartedMs) / 1000f
+                    }
+                    modelBarState = ModelLoadStatus.Loaded
                     previewWarm = true
                     // ⚠ AFTER the init, every time. Native assignments live on the
                     // pipeline and do not survive one being built, so a mode that is on
@@ -3462,6 +4061,8 @@ class MainActivity : ComponentActivity() {
                 // `preview` too, which this path used to leave set -- see clearPreviewFrames.
                 clearPreviewFrames()
                 originalFrame = previews.frameAt(0f)
+                videoCropPreviewFrame = originalFrame
+                videoCropDialogOpen = true
             }.onFailure {
                 status = getString(R.string.status_cannot_read_video, it.message ?: "")
             }
@@ -4639,20 +5240,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun runSwap() {
-        if (opts.isOnnx) {
-            status = "Uploaded .onnx models run on Photo Swap. Switch Swapper to 1a/1b/1c for Video Swap."
-            toast(status)
-            return
-        }
-        if (opts.swapsFace && sourceUri == null) return
+        val hasAssignedMulti = swapAssignMode && swapPersonAssignments.values.any { it in sources.indices }
+        if (opts.swapsFace && sourceUri == null && !hasAssignedMulti) return
         val tgt = targetFile ?: return
         // Defence in depth: the Swap button in SwapScreen is already disabled without one
         // when Lip Sync is on, but this is the actual place a no-op run would happen, so it
         // is checked again here rather than trusted from the UI alone.
         if (opts.lipSync && voiceFile == null) return
-        // The preview holds a loaded pipeline and `g_pipe` is a single global, so the run
-        // cannot start until it lets go.
-        invalidatePreview()
+        clearPreviewFrames()
         cancelRequested = false
         busy = true; progress = 0f; log = ""
         // Deletes the PREVIOUS run's file, not merely the reference to it.
@@ -4667,8 +5262,48 @@ class MainActivity : ComponentActivity() {
                 busy = false
                 return@launch
             }
+            val reusePipeline = previews.isModelsLoadedFor(opts) && PipeGuard.uninterrupted(lastPipeSeq)
+            lastPipeSeq = PipeGuard.sequence
+            var pipeHealthy = reusePipeline
             val result = withContext(Dispatchers.Default) {
                 runCatching {
+                    var onnxPrep: OnnxPreparedContext? = null
+                    var onnxAssignList: List<OnnxAssignSpec> = emptyList()
+                    var prepared: PreparedSources? = null
+
+                    if (opts.isOnnx) {
+                        val missingOnnx = OnnxModelManager.missingLabels(this@MainActivity)
+                        if (missingOnnx.isNotEmpty()) {
+                            error("Upload ONNX models in Settings -> Models: ${missingOnnx.joinToString()}")
+                        }
+                        status = getString(R.string.status_loading_models)
+                        modelLoadStartedMs = System.currentTimeMillis()
+                        modelBarError = null
+                        modelBarState = ModelLoadStatus.Loading
+                        status = getString(R.string.status_reading_source)
+                        val pSrc = prepareSources() ?: error("cannot decode source image")
+                        prepared = pSrc
+                        status = getString(R.string.status_content_check)
+                        screenSourceList(pSrc.bitmaps, "run")?.let { throw ContentGate.Refused(it) }
+                        ContentGate.inspectClip(tgt).let {
+                            appendLog("target content: %s, worst %+.3f".format(it.detail, it.score))
+                            if (!it.permitted)
+                                throw ContentGate.Refused(
+                                    ContentGate.message(this@MainActivity,
+                                                        R.string.gate_subject_target_video, it))
+                        }
+                        val (prepCtx, prepErr) = OnnxSwapEngine.prepareContext(this@MainActivity, pSrc.bitmaps, opts)
+                        if (prepCtx == null) {
+                            modelBarError = prepErr
+                            modelBarState = ModelLoadStatus.Error
+                            error(prepErr ?: "ONNX init failed")
+                        }
+                        onnxPrep = prepCtx
+                        onnxAssignList = if (swapAssignMode) buildOnnxAssignments() else emptyList()
+                        modelBarElapsedSec = (System.currentTimeMillis() - modelLoadStartedMs) / 1000f
+                        modelBarState = ModelLoadStatus.Loaded
+                        appendLog("ONNX video (${prepCtx.modelLabel}): ${pSrc.bitmaps.size} source(s), ${onnxAssignList.count { it.sourceIndex >= 0 }} assigned")
+                    } else {
                     val models = modelDir()
                     val missing = listOf("yoloface", "fan2d", "arcface", opts.swapper)
                         .filterNot { ModelPaths.present(models, tier, it) }
@@ -4683,12 +5318,32 @@ class MainActivity : ComponentActivity() {
                         error("cannot read ${missing.joinToString()} for tier $tier in " +
                               "${models.absolutePath} -- run work/device/install_app.ps1")
 
-                    status = getString(R.string.status_loading_models)
-                    val libDir = applicationInfo.nativeLibraryDir
-                    val ok = NativePipe.init(libDir, libDir, models.absolutePath, opts)
-                    noteTierRejection()
-                    if (!ok) error("init: ${NativePipe.lastError()}")
-                    NativePipe.setSwapEnabled(opts.swapsFace)
+                    if (reusePipeline) {
+                        NativePipe.setOptions(opts)
+                        NativePipe.setSwapEnabled(opts.swapsFace)
+                        NativePipe.clearFaceSourceAssignments()
+                        NativePipe.clearReferenceFace()
+                        appendLog("Reused loaded models (instant start)")
+                    } else {
+                        previews.invalidate()
+                        previewWarm = false
+                        modelLoadStartedMs = System.currentTimeMillis()
+                        modelBarError = null
+                        modelBarState = ModelLoadStatus.Loading
+                        status = getString(R.string.status_loading_models)
+                        val libDir = applicationInfo.nativeLibraryDir
+                        val effectiveDir = ModelPaths.effectiveModelDir(this@MainActivity, opts)
+                        val ok = NativePipe.init(libDir, libDir, effectiveDir.absolutePath, opts)
+                        noteTierRejection()
+                        if (!ok) {
+                            pipeHealthy = false
+                            error("init: ${NativePipe.lastError()}")
+                        }
+                        pipeHealthy = true
+                        modelBarElapsedSec = (System.currentTimeMillis() - modelLoadStartedMs) / 1000f
+                        modelBarState = ModelLoadStatus.Loaded
+                        NativePipe.setSwapEnabled(opts.swapsFace)
+                    }
                     if (!opts.swapsFace) appendLog("face_swapper off")
                     // WHICH UNIT, in the box the user can actually read, and only after
                     // init: the GPU agreement check runs on the first open that asks for the
@@ -4702,7 +5357,8 @@ class MainActivity : ComponentActivity() {
                                 if (opts.largestOnly) "  largest face only" else ""))
 
                     status = getString(R.string.status_reading_source)
-                    val prepared = prepareSources() ?: error("cannot decode source image")
+                    val nativePrepared = prepareSources() ?: error("cannot decode source image")
+                    prepared = nativePrepared
 
                     // The content gate, BEFORE anything is processed or previewed. It
                     // blocks, as upstream does, so a refusal ends the run here -- there is
@@ -4711,13 +5367,9 @@ class MainActivity : ComponentActivity() {
                     if (NativePipe.contentGateIsQuantised())
                         appendLog("content gate: W8A16 build, biased " +
                                   "+${ContentGate.QUANTISED_BIAS} toward refusing")
-                    screenSourceList(prepared.bitmaps, "run")?.let { throw ContentGate.Refused(it) }
-                    // The target, sampled across the clip.
+                    val nPrep = prepared!!
+                    screenSourceList(nPrep.bitmaps, "run")?.let { throw ContentGate.Refused(it) }
                     ContentGate.inspectClip(tgt).let {
-                        // `detail` is an ARGUMENT, never interpolated into the format
-                        // string: it reads "0/11 flagged (0.0%)", and that trailing `%)`
-                        // is parsed as a conversion -- UnknownFormatConversionException,
-                        // which killed the whole swap after the gate had already passed.
                         appendLog("target content: %s, worst %+.3f".format(it.detail, it.score))
                         if (!it.permitted)
                             throw ContentGate.Refused(
@@ -4725,22 +5377,18 @@ class MainActivity : ComponentActivity() {
                                                     R.string.gate_subject_target_video, it))
                     }
 
-                    registerSources(prepared)?.let { error(it) }
-                    // ⚠ This init built a fresh pipeline, so every per-person choice the
-                    // user made against the PREVIEW is gone from it. Without this the mode
-                    // would work perfectly on screen and do nothing in the file.
+                    registerSources(nPrep)?.let { error(it) }
                     val restored = restoreSwapAssignments()
-                    // Same for the lips targets: N faces when set, all faces when not.
-                    // Logged so a run that syncs everyone says whether it had a choice.
                     val lipsN = pushLipSelection()
                     if (opts.lipSync)
                         appendLog("lips target: " +
                             (if (lipsN > 0) "$lipsN face" + (if (lipsN > 1) "s" else "")
                              else "all faces"))
-                    if (prepared.slots.isNotEmpty()) appendLog("source ready (${prepared.slots[0].width}x" +
-                              "${prepared.slots[0].height}, ${prepared.slots.size} source" +
-                              (if (prepared.slots.size == 1) "" else "s") +
+                    if (nPrep.slots.isNotEmpty()) appendLog("source ready (${nPrep.slots[0].width}x" +
+                              "${nPrep.slots[0].height}, ${nPrep.slots.size} source" +
+                              (if (nPrep.slots.size == 1) "" else "s") +
                               (if (restored > 0) ", $restored assigned" else "") + ")")
+                    }
 
                     val t0 = System.currentTimeMillis()
 
@@ -4793,48 +5441,55 @@ class MainActivity : ComponentActivity() {
                         },
                         onLog = { appendLog(it) },
                         isCancelled = { cancelRequested },
+                        frameProcessor = onnxPrep?.let { prepCtx ->
+                            { bgr, w, h ->
+                                OnnxSwapEngine.swapBgrFrame(
+                                    prep = prepCtx,
+                                    bgr = bgr,
+                                    w = w,
+                                    h = h,
+                                    activeSourceIndex = swapSourceIndex,
+                                    assignMode = swapAssignMode,
+                                    assignments = onnxAssignList,
+                                    unassignedKeepOriginal = opts.unassignedKeepOriginal,
+                                    opts = opts,
+                                )
+                            }
+                        },
                     ).swap(tgt!!.absolutePath, out.absolutePath).getOrThrow()
 
                     appendLog("total %.1f s".format((System.currentTimeMillis() - t0) / 1000.0))
                     out
                 }
             }
+            if (pipeHealthy && !opts.isOnnx) {
+                previews.adoptExternalInit(opts)
+                previewWarm = true
+                modelBarState = ModelLoadStatus.Loaded
+                lastPipeSeq = PipeGuard.sequence
+            } else {
+                previews.invalidate()
+                previewWarm = false
+                NativePipe.release()
+                syncModelBarStatus()
+            }
+            PipeGuard.release()
+            busy = false
             result.onSuccess {
                 outputFile = it; progress = 1f
-                // The run kept whatever it had when Cancel was pressed, so say which it is.
                 outputPartial = cancelRequested
                 status = getString(R.string.status_done, it.length() / 1024)
-                // ⚠ RE-WARM THE PREVIEW. `runSwap` opens with invalidatePreview(), which
-                // clears previewWarm -- and `onTrimChanged` only redraws the swapped pane
-                // `if (previewWarm)`, on the reasoning that the first model load costs
-                // seconds and has to be asked for. True before the first run; false after
-                // one, where the models are demonstrably loaded and the user has already
-                // paid. The effect was a swapped pane frozen on its last frame while
-                // seeking moved the original beside it, which reads as the swap being
-                // wrong rather than the pane being stale.
-                //
-                // A forced refresh here rebuilds the engine once and puts previewWarm back,
-                // so every later seek takes the normal warm path.
                 refreshSwapped(force = true)
             }.onFailure {
-                // A refusal is already a finished sentence aimed at the user, and it is not
-                // a fault: prefixing it with "Failed:" and dumping a stack trace would
-                // present a working safety check as a crash.
                 if (it.message == "cancelled") {
-                    // Asked for, not gone wrong: no "Failed:", no stack trace.
                     status = getString(R.string.status_cancelled)
                 } else if (it is ContentGate.Refused) {
-                    // The gate's own finished sentence, already localized. NOT an
-                    // error: nothing malfunctioned, so this offers no bug report.
                     status = it.message ?: getString(R.string.gate_blocked_generic)
                 } else {
                     failStatus(getString(R.string.status_failed, it.message ?: ""))
                     appendLog(it.stackTraceToString().take(700))
                 }
             }
-            NativePipe.release()
-            PipeGuard.release()
-            busy = false
         }
     }
 
@@ -4853,7 +5508,7 @@ class MainActivity : ComponentActivity() {
         if (animate && driver == null) return
         if (opts.lipSync && voiceFile == null) return
         if (!animate && !opts.lipSync) return
-        invalidatePreview()
+        clearPreviewFrames()
         cancelRequested = false
         busy = true; progress = 0f; log = ""
         discardOutput()
@@ -4863,18 +5518,39 @@ class MainActivity : ComponentActivity() {
             if (!PipeGuard.acquire("swap", 5000)) {
                 status = pipeBusyMessage(); busy = false; return@launch
             }
+            val runOpts = opts.copy(swapEnabled = false)
+            val reusePipeline = previews.isModelsLoadedFor(runOpts) && PipeGuard.uninterrupted(lastPipeSeq)
+            lastPipeSeq = PipeGuard.sequence
+            var pipeHealthy = reusePipeline
             val result = withContext(Dispatchers.Default) {
                 runCatching {
                     val models = modelDir()
                     if (!ModelPaths.present(models, tier, ModelPaths.LIVEPORTRAIT) && animate)
                         error("the face animator's models are not installed")
-                    status = getString(R.string.status_loading_models)
-                    val libDir = applicationInfo.nativeLibraryDir
-                    val runOpts = opts.copy(swapEnabled = false)
-                    val ok = NativePipe.init(libDir, libDir, models.absolutePath, runOpts)
-                    noteTierRejection()
-                    if (!ok) error("init: ${NativePipe.lastError()}")
-                    NativePipe.setSwapEnabled(false)
+                    if (reusePipeline) {
+                        NativePipe.setOptions(runOpts)
+                        NativePipe.setSwapEnabled(false)
+                        appendLog("Reused loaded models (instant start)")
+                    } else {
+                        previews.invalidate()
+                        previewWarm = false
+                        modelLoadStartedMs = System.currentTimeMillis()
+                        modelBarError = null
+                        modelBarState = ModelLoadStatus.Loading
+                        status = getString(R.string.status_loading_models)
+                        val libDir = applicationInfo.nativeLibraryDir
+                        val effectiveDir = ModelPaths.effectiveModelDir(this@MainActivity, runOpts)
+                        val ok = NativePipe.init(libDir, libDir, effectiveDir.absolutePath, runOpts)
+                        noteTierRejection()
+                        if (!ok) {
+                            pipeHealthy = false
+                            error("init: ${NativePipe.lastError()}")
+                        }
+                        pipeHealthy = true
+                        modelBarElapsedSec = (System.currentTimeMillis() - modelLoadStartedMs) / 1000f
+                        modelBarState = ModelLoadStatus.Loaded
+                        NativePipe.setSwapEnabled(false)
+                    }
                     if (animate && !NativePipe.hasFaceEditor())
                         error("face animator: " + NativePipe.faceEditorError())
                     appendLog(if (animate) "face_animator" + (if (opts.lipSync) " + lip_syncer" else "")
@@ -4941,6 +5617,19 @@ class MainActivity : ComponentActivity() {
                     out
                 }
             }
+            if (pipeHealthy) {
+                previews.adoptExternalInit(runOpts)
+                previewWarm = true
+                modelBarState = ModelLoadStatus.Loaded
+                lastPipeSeq = PipeGuard.sequence
+            } else {
+                previews.invalidate()
+                previewWarm = false
+                NativePipe.release()
+                syncModelBarStatus()
+            }
+            PipeGuard.release()
+            busy = false
             result.onSuccess {
                 outputFile = it; progress = 1f
                 outputPartial = cancelRequested
@@ -4955,9 +5644,6 @@ class MainActivity : ComponentActivity() {
                     appendLog(it.stackTraceToString().take(700))
                 }
             }
-            NativePipe.release()
-            PipeGuard.release()
-            busy = false
         }
     }
 
@@ -4990,7 +5676,7 @@ class MainActivity : ComponentActivity() {
         if (opts.swapsFace && src == null) return
         val first = targetFile ?: return
         if (opts.lipSync && voiceFile == null) return
-        invalidatePreview()
+        clearPreviewFrames()
         cancelRequested = false
         busy = true; progress = 0f; log = ""
         discardOutput()
@@ -5023,13 +5709,9 @@ class MainActivity : ComponentActivity() {
                 BatchStatus.end(); BatchService.stop(this@MainActivity)
                 return@launch
             }
-            // ⚠ try/finally around EVERYTHING after the acquire, for the same reason
-            // DownloadService wraps its whole run. This coroutine lives in lifecycleScope,
-            // so the Activity going away CANCELS it mid-clip -- and without this the
-            // pipeline is never released and PipeGuard is never handed back, so the preview
-            // and the API are locked out for the life of the process. BatchStatus.running
-            // would also stay true for ever, leaving BatchService's notify thread spinning
-            // behind an ongoing notification that cannot be swiped away.
+            val reusePipeline = previews.isModelsLoadedFor(opts) && PipeGuard.uninterrupted(lastPipeSeq)
+            lastPipeSeq = PipeGuard.sequence
+            var pipeHealthy = reusePipeline
             try {
             val t0 = System.currentTimeMillis()
             val setup = withContext(Dispatchers.Default) {
@@ -5038,12 +5720,32 @@ class MainActivity : ComponentActivity() {
                     val missing = ModelPaths.missing(this@MainActivity, tier, opts.swapper)
                     if (missing.isNotEmpty())
                         error("cannot read " + missing.joinToString() + " for tier " + tier)
-                    status = getString(R.string.status_loading_models)
-                    val libDir = applicationInfo.nativeLibraryDir
-                    val ok = NativePipe.init(libDir, libDir, models.absolutePath, opts)
-                    noteTierRejection()
-                    if (!ok) error("init: " + NativePipe.lastError())
-                    NativePipe.setSwapEnabled(opts.swapsFace)
+                    if (reusePipeline) {
+                        NativePipe.setOptions(opts)
+                        NativePipe.setSwapEnabled(opts.swapsFace)
+                        NativePipe.clearFaceSourceAssignments()
+                        NativePipe.clearReferenceFace()
+                        appendLog("Reused loaded models (instant start)")
+                    } else {
+                        previews.invalidate()
+                        previewWarm = false
+                        modelLoadStartedMs = System.currentTimeMillis()
+                        modelBarError = null
+                        modelBarState = ModelLoadStatus.Loading
+                        status = getString(R.string.status_loading_models)
+                        val libDir = applicationInfo.nativeLibraryDir
+                        val effectiveDir = ModelPaths.effectiveModelDir(this@MainActivity, opts)
+                        val ok = NativePipe.init(libDir, libDir, effectiveDir.absolutePath, opts)
+                        noteTierRejection()
+                        if (!ok) {
+                            pipeHealthy = false
+                            error("init: " + NativePipe.lastError())
+                        }
+                        pipeHealthy = true
+                        modelBarElapsedSec = (System.currentTimeMillis() - modelLoadStartedMs) / 1000f
+                        modelBarState = ModelLoadStatus.Loaded
+                        NativePipe.setSwapEnabled(opts.swapsFace)
+                    }
 
                     // face_swapper off and no source: nothing to read or check here, and
                     // every clip in the queue is still checked on its own below.
@@ -5225,7 +5927,17 @@ class MainActivity : ComponentActivity() {
                 .format(done, refused, failed, (System.currentTimeMillis() - t0) / 1000.0))
             outputPartial = cancelRequested
             } finally {
-                NativePipe.release()
+                if (pipeHealthy) {
+                    previews.adoptExternalInit(opts)
+                    previewWarm = true
+                    modelBarState = ModelLoadStatus.Loaded
+                    lastPipeSeq = PipeGuard.sequence
+                } else {
+                    previews.invalidate()
+                    previewWarm = false
+                    NativePipe.release()
+                    syncModelBarStatus()
+                }
                 PipeGuard.release()
                 busy = false
                 // Ends the notify thread, which stops the service itself.

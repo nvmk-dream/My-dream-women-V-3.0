@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.facefusion.mobile.cloud.AiGirlsCloudRepository
+import com.facefusion.mobile.cloud.CharacterAvatarSlot
 import com.facefusion.mobile.cloud.CloudCharacter
 import com.facefusion.mobile.cloud.CloudPhotoItem
 import com.facefusion.mobile.cloud.CloudPhotoStyle
@@ -297,7 +298,7 @@ fun AiGirlsCloudPickerDialog(
                                                     color = MaterialTheme.colorScheme.onSurface,
                                                 )
                                                 Text(
-                                                    if (ch.isCommon) "my-girls/common"
+                                                    if (ch.id == "avatars") "my-girls/avatars" else if (ch.isCommon) "my-girls/common"
                                                     else "Select Photo Style Subfolder",
                                                     fontSize = 11.sp,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -937,7 +938,7 @@ fun SaveDestinationDialog(
                                         color = MaterialTheme.colorScheme.secondary,
                                     )
                                     Text(
-                                        if (charObj?.isCommon == true) "Common"
+                                        if (charObj?.id == "avatars") "Avatars" else if (charObj?.isCommon == true) "Common"
                                         else "${charObj?.name ?: charId} → ${pickedStyle?.name ?: styleId}",
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.ExtraBold,
@@ -1109,6 +1110,274 @@ fun OutputFullscreenDialog(
                         modifier = Modifier.background(Color.White.copy(alpha = 0.16f), CircleShape),
                     ) {
                         Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CharacterAvatarPickerDialog(
+    onPickedUri: (Uri) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var characters by remember { mutableStateOf<List<CloudCharacter>>(emptyList()) }
+    var loadingList by remember { mutableStateOf(true) }
+    var avatarMap by remember { mutableStateOf<Map<String, List<CharacterAvatarSlot>>>(emptyMap()) }
+    var thumbMap by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
+    var busyCharId by remember { mutableStateOf<String?>(null) }
+    var statusError by remember { mutableStateOf<String?>(null) }
+    var choiceChar by remember { mutableStateOf<CloudCharacter?>(null) }
+    var choiceSlots by remember { mutableStateOf<List<CharacterAvatarSlot>>(emptyList()) }
+
+    LaunchedEffect(Unit) {
+        loadingList = true
+        val chars = AiGirlsCloudRepository.fetchCharacters().filter { !it.isCommon }
+        characters = chars
+        loadingList = false
+        // Fetch saved avatar URLs + thumbnails lazily in background
+        chars.forEach { ch ->
+            launch {
+                val slots = AiGirlsCloudRepository.fetchCharacterAvatars(ch.id)
+                if (slots.isNotEmpty()) {
+                    avatarMap = avatarMap + (ch.id to slots)
+                    val firstUrl = slots.first().url
+                    val bmp = AiGirlsCloudRepository.loadThumbBitmap(firstUrl)
+                    if (bmp != null) {
+                        thumbMap = thumbMap + (ch.id to bmp)
+                    }
+                }
+            }
+        }
+    }
+
+    fun pickSlotUrl(url: String, tag: String) {
+        busyCharId = tag
+        statusError = null
+        scope.launch {
+            val res = AiGirlsCloudRepository.downloadUrlToCache(context, url, "char_$tag")
+            busyCharId = null
+            res.onSuccess { uri ->
+                choiceChar = null
+                choiceSlots = emptyList()
+                onPickedUri(uri)
+            }.onFailure { err ->
+                statusError = "Avatar load failed: ${err.message ?: "network error"}"
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = { if (busyCharId == null) onDismiss() }) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth().heightIn(max = 540.dp),
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = choiceChar?.let { "${it.name} — Avatar தேர்வு" } ?: "Select Character",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (choiceChar != null)
+                                "Source Face-க்கு ஒரு avatar-ஐ தட்டுங்கள்"
+                            else
+                                "1 avatar → உடனே set • 2-3 avatars → choice",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            if (choiceChar != null) {
+                                choiceChar = null
+                                choiceSlots = emptyList()
+                            } else {
+                                onDismiss()
+                            }
+                        },
+                        enabled = busyCharId == null,
+                    ) {
+                        Text(if (choiceChar != null) "Back" else "Close")
+                    }
+                }
+
+                if (statusError != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = statusError!!,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                when {
+                    loadingList -> {
+                        Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                        }
+                    }
+                    choiceChar != null -> {
+                        val activeChar = choiceChar!!
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            choiceSlots.forEach { slot ->
+                                var slotBmp by remember(slot.url) { mutableStateOf<Bitmap?>(null) }
+                                LaunchedEffect(slot.url) {
+                                    slotBmp = AiGirlsCloudRepository.loadThumbBitmap(slot.url)
+                                }
+                                Surface(
+                                    onClick = { if (busyCharId == null) pickSlotUrl(slot.url, activeChar.id) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(60.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(MaterialTheme.colorScheme.surface),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (slotBmp != null) {
+                                                Image(
+                                                    bitmap = slotBmp!!.asImageBitmap(),
+                                                    contentDescription = slot.label,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            } else {
+                                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                            }
+                                        }
+                                        Column(Modifier.weight(1f)) {
+                                            Text(slot.label, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                            Text("Tap to set as Source Face", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        if (busyCharId == activeChar.id) {
+                                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        } else {
+                                            Text("›", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(characters, key = { it.id }) { ch ->
+                                val slots = avatarMap[ch.id]
+                                val thumb = thumbMap[ch.id]
+                                val accentColor = remember(ch.colorHex) {
+                                    runCatching { Color(android.graphics.Color.parseColor(ch.colorHex)) }
+                                        .getOrDefault(Color(0xFF9333EA))
+                                }
+                                Surface(
+                                    onClick = {
+                                        if (busyCharId != null) return@Surface
+                                        statusError = null
+                                        scope.launch {
+                                            busyCharId = ch.id
+                                            val resolved = slots ?: AiGirlsCloudRepository.fetchCharacterAvatars(ch.id, forceRefresh = true)
+                                            if (resolved.isEmpty()) {
+                                                busyCharId = null
+                                                statusError = "${ch.name}: Profile Avatar எதுவும் save ஆகவில்லை"
+                                            } else if (resolved.size == 1) {
+                                                pickSlotUrl(resolved.first().url, ch.id)
+                                            } else {
+                                                busyCharId = null
+                                                avatarMap = avatarMap + (ch.id to resolved)
+                                                choiceChar = ch
+                                                choiceSlots = resolved
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(CircleShape)
+                                                .background(accentColor.copy(alpha = 0.22f)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (thumb != null) {
+                                                Image(
+                                                    bitmap = thumb.asImageBitmap(),
+                                                    contentDescription = ch.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = ch.letter,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 15.sp,
+                                                    color = accentColor,
+                                                )
+                                            }
+                                        }
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                text = ch.name,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 14.sp,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                            )
+                                            val sub = when {
+                                                slots == null -> "Tap to load profile avatar"
+                                                slots.isEmpty() -> "No avatar saved"
+                                                slots.size == 1 -> "1 avatar • 1-tap set"
+                                                else -> "${slots.size} avatars • Tap to choose"
+                                            }
+                                            Text(
+                                                text = sub,
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        if (busyCharId == ch.id) {
+                                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        } else {
+                                            Text("›", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

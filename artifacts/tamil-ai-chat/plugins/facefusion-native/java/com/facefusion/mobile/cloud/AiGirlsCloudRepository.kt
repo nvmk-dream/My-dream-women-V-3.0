@@ -45,6 +45,11 @@ data class CloudUploadResult(
     val folder: String,
 )
 
+data class CharacterAvatarSlot(
+    val label: String,
+    val url: String,
+)
+
 object AiGirlsCloudRepository {
     private const val API_BASE = "https://my-dream-women-v-3-0.onrender.com"
     private const val CLOUDINARY_CLOUD = "dazmrxsyc"
@@ -61,6 +66,7 @@ object AiGirlsCloudRepository {
 
     private val baseCharacters = listOf(
         CloudCharacter("common", "Common", "#7C3AED", "C", isCommon = true),
+        CloudCharacter("avatars", "Avatars", "#EC4899", "A", isCommon = true),
         CloudCharacter("kiruthika", "கிருத்திகா", "#FF6B9D", "கி"),
         CloudCharacter("priya", "ப்ரியா", "#E91E63", "ப்"),
         CloudCharacter("arya_machi", "லதா", "#FB8C00", "ல"),
@@ -93,8 +99,11 @@ object AiGirlsCloudRepository {
         CloudPhotoStyle("sleeping", "Sleeping", "sleeping"),
     )
 
-    fun folderFor(charId: String, styleId: String): String =
-        if (charId == "common") "my-girls/common" else "my-girls/$charId/$styleId"
+    fun folderFor(charId: String, styleId: String): String = when (charId) {
+        "common" -> "my-girls/common"
+        "avatars" -> "my-girls/avatars"
+        else -> "my-girls/$charId/$styleId"
+    }
 
     fun folderToTag(folder: String): String {
         val hex = folder.toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it) }
@@ -169,6 +178,79 @@ object AiGirlsCloudRepository {
         }
         result
     }
+
+    private val avatarSlotCache = HashMap<String, List<CharacterAvatarSlot>>()
+
+    suspend fun fetchCharacterAvatars(charId: String, forceRefresh: Boolean = false): List<CharacterAvatarSlot> =
+        withContext(Dispatchers.IO) {
+            if (!forceRefresh) {
+                synchronized(avatarSlotCache) {
+                    avatarSlotCache[charId]?.let { return@withContext it }
+                }
+            }
+            val metaKey = "persona_edit_$charId"
+            var obj: JSONObject? = null
+            val apiText = httpGetText("$API_BASE/api/cloudinary/meta?key=${URLEncoder.encode(metaKey, "UTF-8")}", 10000)
+            if (apiText != null) {
+                obj = runCatching { JSONObject(apiText).optJSONObject("data") }.getOrNull()
+            }
+            if (obj == null) {
+                val rawUrl = "https://res.cloudinary.com/$CLOUDINARY_CLOUD/raw/upload/my-girls/meta/${URLEncoder.encode(metaKey, "UTF-8")}?_t=${System.currentTimeMillis()}"
+                val rawText = httpGetText(rawUrl, 10000)
+                if (rawText != null) {
+                    obj = runCatching { JSONObject(rawText) }.getOrNull()
+                }
+            }
+            val slots = mutableListOf<CharacterAvatarSlot>()
+            val seen = HashSet<String>()
+            fun addSlot(label: String, key: String) {
+                val u = obj?.optString(key, "")?.trim().orEmpty()
+                if ((u.startsWith("http://") || u.startsWith("https://")) && seen.add(u)) {
+                    slots.add(CharacterAvatarSlot(label, u))
+                }
+            }
+            addSlot("Main Avatar", "avatarPhotoUri")
+            addSlot("Normal Mode", "normalAvatarUri")
+            addSlot("Presana Mode", "presanaAvatarUri")
+            synchronized(avatarSlotCache) {
+                avatarSlotCache[charId] = slots
+            }
+            slots
+        }
+
+    suspend fun downloadUrlToCache(context: Context, rawUrl: String, prefix: String = "ff_bridge"): Result<Uri> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val clean = rawUrl.trim()
+                when {
+                    clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true) -> {
+                        val conn = (URL(clean).openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 15000
+                            readTimeout = 25000
+                            instanceFollowRedirects = true
+                        }
+                        try {
+                            if (conn.responseCode !in 200..299) {
+                                error("HTTP ${conn.responseCode}")
+                            }
+                            val dir = File(context.cacheDir, "cloud_bridge").apply { mkdirs() }
+                            val outFile = File(dir, "${prefix}_${System.currentTimeMillis()}.jpg")
+                            BufferedInputStream(conn.inputStream).use { input ->
+                                outFile.outputStream().use { output -> input.copyTo(output) }
+                            }
+                            if (!outFile.exists() || outFile.length() == 0L) error("Empty image")
+                            Uri.fromFile(outFile)
+                        } finally {
+                            conn.disconnect()
+                        }
+                    }
+                    clean.startsWith("file://", ignoreCase = true) -> Uri.parse(clean)
+                    clean.startsWith("/") -> Uri.fromFile(File(clean))
+                    else -> Uri.parse(clean)
+                }
+            }
+        }
 
     suspend fun fetchPhotoStyles(): List<CloudPhotoStyle> = withContext(Dispatchers.IO) {
         val text = httpGetText("$API_BASE/api/photo-styles", 12000)

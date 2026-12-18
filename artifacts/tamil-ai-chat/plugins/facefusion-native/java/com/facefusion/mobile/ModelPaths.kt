@@ -368,6 +368,54 @@ object ModelPaths {
      * (`nsfwq2_`, not `nsfwq_`: the old name is calibrated for an input range this
      * app no longer produces -- see work/qnn/convert.sh.)
      */
+    /**
+     * Build a staging view containing symlinks ONLY for the models required by [opts].
+     * Unused heavy optional models (gpen, edtalk, LivePortrait) are omitted so `NativePipe.init`
+     * skips loading and probing them. Never moves or deletes files in [dir], and safely falls
+     * back to [dir] if symlinks are unsupported.
+     */
+    fun effectiveModelDir(ctx: Context, opts: SwapOptions): File {
+        val realDir = dir(ctx)
+        val allOptional = opts.faceEnhance && opts.lipSync && (opts.faceEdit || opts.faceAnimate)
+        if (allOptional) return realDir
+        return runCatching {
+            val stage = File(ctx.filesDir, "active_models").apply { mkdirs() }
+            stage.listFiles()?.forEach { it.delete() }
+            val tiers = if (backend(ctx) == NCNN_TIER) listOf(NCNN_TIER) else tierChain(ctx)
+            val names = buildList {
+                add("yoloface")
+                add("fan2d")
+                add("arcface")
+                if (!opts.isOnnx) add(opts.swapper)
+                add("fan685")
+                add("nsfw")
+                add("nsfwq2")
+                if (opts.faceEnhance) add("gpen")
+                if (opts.lipSync) add("edtalk")
+                if (opts.faceEdit || opts.faceAnimate) add(LIVEPORTRAIT)
+            }
+            val seen = HashSet<String>()
+            var verifiedRead = false
+            for (t in tiers) {
+                for (name in names) {
+                    for (fileName in filesFor(t, name)) {
+                        if (!seen.add(fileName)) continue
+                        val src = File(realDir, fileName)
+                        if (src.isFile && src.canRead()) {
+                            val dst = File(stage, fileName)
+                            android.system.Os.symlink(src.absolutePath, dst.absolutePath)
+                            if (!verifiedRead) {
+                                check(dst.canRead()) { "symlink unreadable" }
+                                verifiedRead = true
+                            }
+                        }
+                    }
+                }
+            }
+            if (verifiedRead) stage else realDir
+        }.getOrElse { realDir }
+    }
+
     fun missing(ctx: Context, tier: String, swapper: String): List<String> {
         val d = dir(ctx)
         val absent = listOf("yoloface", "fan2d", "arcface", swapper)

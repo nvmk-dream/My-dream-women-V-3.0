@@ -25,9 +25,11 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
@@ -248,6 +250,8 @@ fun PreviewPane(
      * over [onClick] for that tap; null keeps the old fall-through.
      */
     onPickMiss: (() -> Unit)? = null,
+    faceLabels: List<String>? = null,
+    selectedFaceIndex: Int = -1,
     footer: (@Composable () -> Unit)? = null,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
@@ -453,14 +457,52 @@ fun PreviewPane(
                             if (boxes != null) {
                                 for (i in 0 until boxes.size / 5) {
                                     val b = i * 5
+                                    val left = ox + boxes[b] * k
+                                    val top = oy + boxes[b + 1] * k
+                                    val bw = (boxes[b + 2] - boxes[b]) * k
+                                    val bh = (boxes[b + 3] - boxes[b + 1]) * k
+                                    val tag = faceLabels?.getOrNull(i)
+                                    val isSel = i == selectedFaceIndex
+                                    val boxColor = when {
+                                        isSel -> Color(0xFFA3E635)
+                                        tag != null && tag.contains("S") -> Color(0xFF22C55E)
+                                        tag != null -> Color(0xFF94A3B8)
+                                        else -> FfRed
+                                    }
                                     drawRect(
-                                        color = FfRed,
-                                        topLeft = Offset(ox + boxes[b] * k,
-                                                         oy + boxes[b + 1] * k),
-                                        size = Size((boxes[b + 2] - boxes[b]) * k,
-                                                    (boxes[b + 3] - boxes[b + 1]) * k),
-                                        style = Stroke(width = w),
+                                        color = boxColor,
+                                        topLeft = Offset(left, top),
+                                        size = Size(bw, bh),
+                                        style = Stroke(width = if (isSel) w * 1.8f else w),
                                     )
+                                    if (!tag.isNullOrBlank()) {
+                                        val invScale = 1f / (zoom?.scale ?: 1f)
+                                        val padH = 6.dp.toPx() * invScale
+                                        val padV = 3.dp.toPx() * invScale
+                                        val textPx = 10.sp.toPx() * invScale
+                                        val paint = android.graphics.Paint().apply {
+                                            isAntiAlias = true
+                                            textSize = textPx
+                                            color = android.graphics.Color.BLACK
+                                            typeface = android.graphics.Typeface.DEFAULT_BOLD
+                                        }
+                                        val tw = paint.measureText(tag)
+                                        val bgW = tw + padH * 2f
+                                        val bgH = textPx + padV * 2f
+                                        val bgTop = (top - bgH - 2.dp.toPx() * invScale).coerceAtLeast(0f)
+                                        drawRoundRect(
+                                            color = boxColor,
+                                            topLeft = Offset(left, bgTop),
+                                            size = Size(bgW, bgH),
+                                            cornerRadius = CornerRadius(4.dp.toPx() * invScale),
+                                        )
+                                        drawContext.canvas.nativeCanvas.drawText(
+                                            tag,
+                                            left + padH,
+                                            bgTop + bgH - padV * 1.1f,
+                                            paint,
+                                        )
+                                    }
                                 }
                             }
                             // Green = the lips selection, drawn straight from the
