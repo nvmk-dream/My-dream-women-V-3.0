@@ -48,10 +48,22 @@ class DreamDiffusionModule(private val reactContext: ReactApplicationContext) :
               copiedPrompt = true
             }
           }
+          if (map.hasKey("characterId") && !map.isNull("characterId")) {
+            val cid = map.getString("characterId").orEmpty()
+            intent.putExtra("character_id", cid)
+            prefs.putString("last_character_id", cid)
+          }
           if (map.hasKey("characterName") && !map.isNull("characterName")) {
             val name = map.getString("characterName").orEmpty()
             intent.putExtra("character_name", name)
             prefs.putString("last_character_name", name)
+          }
+          if (map.hasKey("faceUrl") && !map.isNull("faceUrl")) {
+            val faceUrl = map.getString("faceUrl").orEmpty().trim()
+            if (faceUrl.isNotEmpty()) {
+              intent.putExtra("face_url", faceUrl)
+              prefs.putString("last_face_url", faceUrl)
+            }
           }
           val src = when {
             map.hasKey("sourceUrl") && !map.isNull("sourceUrl") -> map.getString("sourceUrl")

@@ -228,9 +228,12 @@ export default function CharacterPromptBridgeModal({
     try {
       if (finalPrompt.trim()) Clipboard.setString(finalPrompt.trim());
       const opts: Record<string, string> = {
+        characterId,
         characterName,
         prompt: finalPrompt.trim(),
       };
+      const faceRef = mainAvatarUri || presanaAvatarUri || '';
+      if (faceRef) opts.faceUrl = faceRef;
       const refUrl = sampleImageUri || activeSourceUrl || mainAvatarUri;
       if (refUrl) opts.sourceUrl = refUrl;
       onClose();
