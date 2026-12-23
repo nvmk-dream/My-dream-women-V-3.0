@@ -2,8 +2,7 @@ name: Build APK
 
 on:
   repository_dispatch:
-    # `inpaint-updated` paused while Inpaint updates are frozen
-    types: [facefusion-updated, cloud-dream-updated, dream-diffusion-updated]
+    types: [inpaint-updated, facefusion-updated, cloud-dream-updated, dream-diffusion-updated]
   workflow_dispatch:
     inputs:
       deploy_render:
@@ -132,9 +131,7 @@ jobs:
       - name: Sync Inpaint native plugin from inpaint-Hcode91-StableAndroid
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Frozen at v0.1.0-r29 (MDW v380) so newer Inpaint updates are not pulled.
-          # Clear this value when resuming Inpaint updates.
-          INPAINT_PIN_TAG: v0.1.0-r29
+          # Unpinned: always sync latest main & release from inpaint-Hcode91-StableAndroid.
         run: |
           chmod +x artifacts/tamil-ai-chat/scripts/sync-inpaint-native.sh
           bash artifacts/tamil-ai-chat/scripts/sync-inpaint-native.sh

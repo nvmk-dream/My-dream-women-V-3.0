@@ -1,11 +1,8 @@
 name: Auto-Sync Inpaint Updates
 
-# PAUSED: Inpaint auto-sync is frozen at v0.1.0-r29 until requested.
-# To resume: uncomment `schedule:` below, clear `INPAINT_PIN_TAG` and restore
-# `inpaint-updated` in .github/workflows/build-apk.yml, then re-enable this workflow.
 on:
-  # schedule:
-  #   - cron: '7,22,37,52 * * * *'
+  schedule:
+    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
 
 permissions:
